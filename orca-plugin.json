@@ -4,7 +4,7 @@
   "id": "thread-titles",
   "name": "Thread Titles",
   "description": "Generate and regenerate Orca chat titles using your enabled Orca provider and model.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "license": "MIT",
   "author": { "name": "o101k" },
   "engines": { "orca": ">=1.4.248" },
@@ -51,15 +51,56 @@
           "Off"
         ],
         "default": "auto",
-        "description": "Choose which enabled Orca provider generates titles, or pick provider and model in the Thread Titles panel."
+        "description": "Choose which enabled Orca provider generates titles."
       },
       {
         "key": "model",
         "title": "Model",
         "type": "string",
+        "enum": [
+          "",
+          "haiku",
+          "sonnet",
+          "opus",
+          "claude-haiku-4-5",
+          "claude-sonnet-4-6",
+          "claude-opus-4-6",
+          "gpt-6-luna",
+          "gpt-6-astra",
+          "gpt-5.4-mini",
+          "gpt-5.4",
+          "gpt-5.3-codex",
+          "gpt-5.2-codex",
+          "gpt-5.1-codex-mini",
+          "grok-4-fast-non-reasoning",
+          "grok-4-fast",
+          "grok-code-fast-1",
+          "grok-4",
+          "grok-3-mini"
+        ],
+        "enumLabels": [
+          "Default (fast model)",
+          "Claude · Haiku",
+          "Claude · Sonnet",
+          "Claude · Opus",
+          "Claude · Haiku 4.5",
+          "Claude · Sonnet 4.6",
+          "Claude · Opus 4.6",
+          "Codex · GPT-6 Luna",
+          "Codex · GPT-6 Astra",
+          "Codex · GPT-5.4 Mini",
+          "Codex · GPT-5.4",
+          "Codex · GPT-5.3 Codex",
+          "Codex · GPT-5.2 Codex",
+          "Codex · GPT-5.1 Codex Mini",
+          "Grok · Grok 4 Fast (non-reasoning)",
+          "Grok · Grok 4 Fast",
+          "Grok · Grok Code Fast 1",
+          "Grok · Grok 4",
+          "Grok · Grok 3 Mini"
+        ],
         "default": "",
-        "placeholder": "Default (fast model)",
-        "description": "Model ID for the selected provider. Leave blank for the default fast model, or select one in the Thread Titles panel."
+        "description": "Pick a model for the selected provider, or leave on Default for the provider's fast model. The Thread Titles sidebar panel filters this list to your active provider."
       },
       {
         "key": "automatic",

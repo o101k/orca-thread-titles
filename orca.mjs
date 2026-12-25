@@ -1,12 +1,50 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
-import { readFileSync } from 'node:fs'
+import { accessSync, constants, readFileSync } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 
+function augmentedPath(rawPath = process.env.PATH || '') {
+  const home = homedir()
+  const extra = [
+    join(home, '.local', 'bin'),
+    join(home, '.grok', 'bin'),
+    '/opt/homebrew/bin',
+    '/opt/homebrew/sbin',
+    '/usr/local/bin',
+    join(home, '.bun', 'bin'),
+    join(home, '.volta', 'bin'),
+    join(home, '.npm-global', 'bin'),
+    join(home, '.cargo', 'bin'),
+    '/usr/bin',
+    '/bin',
+  ]
+  const seen = new Set()
+  const parts = []
+  for (const dir of [...rawPath.split(':'), ...extra]) {
+    if (!dir || seen.has(dir)) continue
+    seen.add(dir)
+    parts.push(dir)
+  }
+  return parts.join(':')
+}
+
+export function resolveBinary(name, env = environment()) {
+  if (!name || name.includes('/')) return name
+  for (const dir of (env.PATH || '').split(':')) {
+    if (!dir) continue
+    const candidate = join(dir, name)
+    try {
+      accessSync(candidate, constants.X_OK)
+      return candidate
+    } catch {}
+  }
+  return name
+}
+
 export function environment() {
-  return Object.fromEntries(
+  const env = Object.fromEntries(
     [
       'HOME',
       'PATH',
@@ -15,10 +53,18 @@ export function environment() {
       'XDG_CONFIG_HOME',
       'XDG_RUNTIME_DIR',
       'DBUS_SESSION_BUS_ADDRESS',
+      'CLAUDE_CONFIG_DIR',
+      'CODEX_HOME',
+      'GROK_HOME',
+      'ANTHROPIC_API_KEY',
+      'OPENAI_API_KEY',
+      'XAI_API_KEY',
     ]
       .filter((k) => process.env[k])
       .map((k) => [k, process.env[k]]),
   )
+  env.PATH = augmentedPath(env.PATH)
+  return env
 }
 const dataDir = () =>
   process.env.ORCA_USER_DATA_PATH ||
@@ -145,13 +191,46 @@ export async function installedProviders() {
   }
 }
 
+export const PROVIDER_MODELS = {
+  claude: [
+    { id: 'haiku', label: 'Haiku' },
+    { id: 'sonnet', label: 'Sonnet' },
+    { id: 'opus', label: 'Opus' },
+    { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+    { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+    { id: 'claude-opus-4-6', label: 'Claude Opus 4.6' },
+  ],
+  codex: [
+    { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
+    { id: 'gpt-6-astra', label: 'GPT-6 Astra' },
+    { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' },
+    { id: 'gpt-5.4', label: 'GPT-5.4' },
+    { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
+    { id: 'gpt-5.2-codex', label: 'GPT-5.2 Codex' },
+    { id: 'gpt-5.1-codex-mini', label: 'GPT-5.1 Codex Mini' },
+  ],
+  grok: [
+    { id: 'grok-4-fast-non-reasoning', label: 'Grok 4 Fast (non-reasoning)' },
+    { id: 'grok-4-fast', label: 'Grok 4 Fast' },
+    { id: 'grok-code-fast-1', label: 'Grok Code Fast 1' },
+    { id: 'grok-4', label: 'Grok 4' },
+    { id: 'grok-3-mini', label: 'Grok 3 Mini' },
+  ],
+}
+
+export const ALLOWED_MODELS = new Set([
+  '',
+  ...Object.values(PROVIDER_MODELS).flatMap((list) => list.map((m) => m.id)),
+])
+
 export async function providerModels(agent) {
   if (!SUPPORTED_PROVIDERS.includes(agent)) return { models: [] }
+  const fallback = PROVIDER_MODELS[agent] ?? []
   try {
     const res = await runCli(20000, 'agent', 'models', '--agent', agent)
     const raw = Array.isArray(res?.models) ? res.models : []
-    const models = raw
-      .filter((m) => typeof m?.id === 'string' && m.id.trim())
+    const live = raw
+      .filter((m) => typeof m?.id === 'string' && ALLOWED_MODELS.has(m.id.trim()))
       .map((m) => ({
         id: m.id.trim(),
         label:
@@ -160,9 +239,9 @@ export async function providerModels(agent) {
             : m.id.trim(),
         isDefault: m.isDefault === true,
       }))
-    return { models }
-  } catch (error) {
-    return { models: [], error: error.message }
+    return { models: live.length ? live : fallback }
+  } catch {
+    return { models: fallback }
   }
 }
 

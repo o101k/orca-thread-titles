@@ -437,42 +437,42 @@ console.log(JSON.stringify({is_error:false,subtype:'success',result:JSON.stringi
     'haiku',
   )
 
-  // Grok works with selected model and no userId/teamId settings
-  const sdk = join(
-    root,
-    '.local/share/orca-thread-titles/node_modules/@cursor/sdk',
+  // Grok uses the native grok CLI (no @cursor/sdk required) and selected model
+  write(
+    'grok',
+    `#!/usr/bin/env node
+const fs=require('fs'),args=process.argv.slice(2)
+const promptFile=args[args.indexOf('--prompt-file')+1]
+fs.writeFileSync(process.env.HOME+'/grok-run',JSON.stringify({args,prompt:fs.readFileSync(promptFile,'utf8'),storage:process.env.GROK_STORAGE_MODE}))
+console.log(JSON.stringify({title:'Grok retry task'}))`,
   )
-  mkdirSync(sdk, { recursive: true })
-  writeFileSync(
-    join(sdk, 'package.json'),
-    JSON.stringify({ name: '@cursor/sdk', version: '2.0.0' }),
-  )
-  writeFileSync(
-    join(sdk, 'sqlite.js'),
-    'exports.SqliteLocalAgentStore={open:async()=>({dispose(){}})}',
-  )
-  writeFileSync(
-    join(sdk, 'index.js'),
-    `
-    const fs=require('fs')
-    exports.Cursor={auth:{status:async()=>({status:'logged-in'})}}
-    exports.Agent={create:async options=>{
-      return {send:async prompt=>{
-        fs.writeFileSync(process.env.HOME+'/grok-run',JSON.stringify({prompt,options}))
-        return {wait:async()=>({status:'finished',result:JSON.stringify({title:'Grok retry task'})})}
-      },close(){}}
-    }}
-  `,
-  )
-  await handlers['config.set']({ provider: 'grok', model: 'composer-2.5' })
+  await handlers['config.set']({ provider: 'grok', model: 'grok-4-fast' })
   await commands[shortcut.command]()
   assert.equal(read('rename')[5], 'Grok retry task', notes.at(-1))
-  const { options, prompt: grokPrompt } = read('grok-run')
+  const { args: grokArgs, prompt: grokPrompt, storage } = read('grok-run')
   assert.match(grokPrompt, /Fix retry delay/)
-  assert.equal(options.model.id, 'composer-2.5')
-  assert.deepEqual(options.tools, [])
-  assert.deepEqual(options.mcpServers, {})
-  assert.equal(existsSync(options.local.cwd), false)
+  assert.equal(grokArgs[grokArgs.indexOf('--model') + 1], 'grok-4-fast')
+  assert.equal(grokArgs[grokArgs.indexOf('--output-format') + 1], 'plain')
+  assert.equal(storage, 'local')
+
+  // Verify manifest model setting has a dropdown enum matching PROVIDER_MODELS
+  const modelSetting = manifest.contributes.settings.find(
+    (s) => s.key === 'model',
+  )
+  assert.ok(Array.isArray(modelSetting.enum) && modelSetting.enum.length > 5)
+  assert.equal(modelSetting.enum.length, modelSetting.enumLabels.length)
+
+  // Surface actual CLI stderr reason instead of generic error
+  write(
+    'claude',
+    `#!/usr/bin/env node
+console.error('Not logged in to Claude')
+process.exit(1)`,
+  )
+  await assert.rejects(
+    claude('synthetic', { model: 'haiku' }, root),
+    /Claude failed: Not logged in to Claude/,
+  )
 
   write('mode', 'hang')
   await assert.rejects(generate([], {}, process.env, 100), /timed out/)

@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { resolveBinary } from './orca.mjs'
 
 // Reference: T3 Code's text generation prompts and Codex adapter (T3-LICENSE).
 const schema = {
@@ -54,7 +55,7 @@ export async function generate(
         'check_for_update_on_startup',
       ])
         args.push('-c', flag + '=false')
-      const proc = spawn('codex', args, {
+      const proc = spawn(resolveBinary('codex', env), args, {
         cwd,
         env,
         stdio: ['pipe', 'pipe', 'ignore'],

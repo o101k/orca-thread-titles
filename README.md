@@ -18,7 +18,7 @@ The same three settings (**Provider**, **Model**, **Auto-name new chats**) are a
 
 - **Codex** — uses the installed `codex` CLI in an isolated, ephemeral read-only thread (no tools). Blank model prefers a lightweight model (`gpt-6-luna`, `gpt-5.4-mini`, `gpt-5.1-codex-mini`) or the CLI default.
 - **Claude** — uses the installed `claude` CLI in print mode (`-p`) with `--tools ""`, `--disable-slash-commands`, `--no-session-persistence`, and `--max-turns 1`. Blank model defaults to `haiku`.
-- **Grok** — uses `@cursor/sdk` installed under `~/.local/share/orca-thread-titles` with tools and MCP disabled. Blank model defaults to `composer-2.5`.
+- **Grok** — uses the installed `grok` CLI (`--output-format plain`, read-only tool filter, `GROK_STORAGE_MODE=local`). No extra SDK install required.
 
 ## Install and update
 
