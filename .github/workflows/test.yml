@@ -4,6 +4,7 @@ permissions:
   contents: read
 jobs:
   worker:
+    name: Orca plugin tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
