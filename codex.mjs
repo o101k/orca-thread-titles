@@ -54,6 +54,7 @@ export async function generate(
       let buffer = '',
         total = 0,
         step = 0,
+        effort,
         thread,
         turn,
         answer,
@@ -132,6 +133,29 @@ export async function generate(
               (c.model_provider && c.model_provider !== 'openai')
             )
               return finish('Custom provider configuration is unsupported.')
+            send('model/list', {
+              modelProvider: 'openai',
+              includeHidden: false,
+              limit: 100,
+            })
+            break
+          }
+          case 4: {
+            // T3 Code's helper model, then smaller models advertised by this account.
+            const available = result.data.filter((m) => !m.hidden)
+            if (!model)
+              model = ['gpt-6-luna', 'gpt-5.4-mini', 'gpt-5.1-codex-mini'].find(
+                (id) => available.some((m) => m.model === id),
+              )
+            const chosen = available.find((m) =>
+              model ? m.model === model : m.isDefault,
+            )
+            if (
+              chosen?.supportedReasoningEfforts?.some(
+                (e) => e.reasoningEffort === 'low',
+              )
+            )
+              effort = 'low'
             send('thread/start', {
               cwd,
               model: model || null,
@@ -151,7 +175,7 @@ export async function generate(
             })
             break
           }
-          case 4:
+          case 5:
             if (
               result.isolatedDynamicTools !== true ||
               result.modelProvider !== 'openai' ||
@@ -160,8 +184,13 @@ export async function generate(
               return finish(
                 'Codex did not confirm tool isolation. Update Codex.',
               )
+            if (model && result.model !== model)
+              return finish(
+                'Codex changed the requested model. No messages sent.',
+              )
             thread = result.thread.id
             send('turn/start', {
+              effort,
               threadId: thread,
               input: [
                 {
@@ -173,7 +202,7 @@ export async function generate(
               outputSchema: schema,
             })
             break
-          case 5:
+          case 6:
             turn = result.turn.id
             break
         }

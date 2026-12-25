@@ -120,10 +120,10 @@ const fs=require('fs'),mode=()=>fs.readFileSync(__dirname+'/mode','utf8'),send=x
 require('readline').createInterface({input:process.stdin}).on('line',line=>{
  const {method,id,params}=JSON.parse(line)
  if(!id||mode()==='hang')return
- const result={initialize:{},'account/read':{account:{type:mode()==='auth'?'apiKey':'chatgpt'}},'config/read':{config:{chatgpt_base_url:'https://chatgpt.com/backend-api/'}},'thread/start':{isolatedDynamicTools:mode()!=='unsafe',modelProvider:'openai',thread:{id:'t'}},'turn/start':{turn:{id:'v'}}}[method]
+ const result={initialize:{},'account/read':{account:{type:mode()==='auth'?'apiKey':'chatgpt'}},'config/read':{config:{chatgpt_base_url:'https://chatgpt.com/backend-api/'}},'model/list':{data:[{model:'gpt-6-luna',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]},'thread/start':{model:params.model,isolatedDynamicTools:mode()!=='unsafe',modelProvider:'openai',thread:{id:'t'}},'turn/start':{turn:{id:'v'}}}[method]
  if(id>=4)fs.writeFileSync(__dirname+'/'+id,line)
  send({id,result})
- if(id===5){
+ if(id===6){
  if(mode()==='race')fs.writeFileSync(__dirname+'/row',JSON.stringify({...JSON.parse(fs.readFileSync(__dirname+'/row')),title:'Manual'}))
  send({method:'item/completed',params:{threadId:'t',turnId:'v',item:{type:'agentMessage',text:'{"title":"Fix retry delay"}'}}})
  send({method:'turn/completed',params:{threadId:'t',turn:{id:'v',status:'completed'}}})
@@ -154,9 +154,16 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
       state: 'done',
     })
   write('mode', 'ok')
+  for (const provider of ['claude', 'antigravity', 'grok', 'cursor']) {
+    update({ provider })
+    await commands.regenerate()
+    assert.match(notes.pop(), /No messages sent/)
+    await auto()
+    assert.equal(existsSync(join(root, '4')), false)
+  }
   update({ conversationNameSource: 'user' })
   await auto()
-  assert.equal(existsSync(join(root, '4')), false)
+  assert.equal(existsSync(join(root, '5')), false)
   update({ location: { workspaceId: 'w', executionHostId: 'remote' } })
   await commands.regenerate()
   assert.match(notes.pop(), /local/)
@@ -165,7 +172,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     write('mode', mode)
     await commands.regenerate()
     assert.match(notes.pop(), /Sign in|isolation/)
-    assert.equal(existsSync(join(root, '5')), false)
+    assert.equal(existsSync(join(root, '6')), false)
   }
   write('mode', 'race')
   await commands.regenerate()
@@ -184,13 +191,13 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     'Fix retry delay',
     '--json',
   ])
-  const start = read('4').params
+  const start = read('5').params
   assert.equal(start.isolatedDynamicTools, true)
   assert.deepEqual(start.dynamicTools, [])
   assert.deepEqual(start.environments, [])
   assert.equal(start.sandbox, 'read-only')
   assert.equal(start.model, 'test-model')
-  const prompt = read('5').params.input[0].text
+  const prompt = read('6').params.input[0].text
   assert.match(prompt, /Fix retry delay/)
   assert.match(prompt, /Discuss timeout/)
   assert.doesNotMatch(prompt, /PRIVATE TOOL/)
@@ -209,6 +216,9 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   save('entries', [{ kind: 'message', role: 'user', text: 'Fix retry delay' }])
   await auto()
   assert.equal(read('rename')[5], 'Fix retry delay')
+  await generate([], { model: '' }, process.env)
+  assert.equal(read('5').params.model, 'gpt-6-luna')
+  assert.equal(read('6').params.effort, 'low')
   write('mode', 'hang')
   await assert.rejects(generate([], {}, process.env, 100), /timed out/)
   await assert.rejects(generate([], {}, { PATH: profile }), /unavailable/)

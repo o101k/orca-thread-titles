@@ -55,6 +55,7 @@ function query(path, fn) {
 }
 // SDK exposes only the workspace. Use persisted group focus, never recency.
 export function selected(workspace) {
+  let provider
   try {
     const root = dataDir()
     const profile = JSON.parse(
@@ -101,6 +102,7 @@ export function selected(workspace) {
         )
         .get(id),
     )
+    provider = record?.provider
     if (
       record.host !== 'local' ||
       record.workspace !== workspace ||
@@ -120,6 +122,19 @@ export function selected(workspace) {
       name: record.name,
     }
   } catch {
+    // Refuse before agent read. Never reroute an unsupported chat to Codex.
+    if (provider === 'claude')
+      throw Error(
+        'Claude subscription routing is unsupported. No messages sent.',
+      )
+    if (provider === 'antigravity')
+      throw Error(
+        'Antigravity cannot confirm tool isolation. No messages sent.',
+      )
+    if (['grok', 'cursor', 'grok-build'].includes(provider))
+      throw Error(
+        'Grok Build lacks a verified keyless, tool-free path. No messages sent.',
+      )
     throw Error(
       'Select a local system-account Codex chat and wait for Orca to save focus.',
     )
