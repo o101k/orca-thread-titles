@@ -38,6 +38,8 @@ export function deactivate() {
 }
 export default function activate(orca) {
   disposed = false
+  let lastError,
+    lastErrorAt = 0
   let busy = false,
     last
   const notify = (body) =>
@@ -91,8 +93,7 @@ export default function activate(orca) {
   async function run(action, event) {
     const auto = action === 'auto',
       undo = action === 'undo'
-    if (busy)
-      return auto ? undefined : notify('A title change is already running.')
+    if (busy) return
     busy = true
     try {
       const config = await settings(orca)
@@ -219,7 +220,12 @@ export default function activate(orca) {
               (last ? ' Run Undo thread title to restore.' : ''),
       )
     } catch (e) {
-      await notify(e.message)
+      // Shortcut repeats can arrive just after a fast failure.
+      if (lastError !== e.message || Date.now() - lastErrorAt > 3000) {
+        lastError = e.message
+        lastErrorAt = Date.now()
+        await notify(e.message)
+      }
     } finally {
       busy = false
     }

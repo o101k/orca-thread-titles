@@ -4,7 +4,7 @@
   "id": "thread-titles",
   "name": "Thread Titles",
   "description": "Name local Codex, Claude Team and Grok Build chats with explicit account controls.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "license": "MIT",
   "author": { "name": "o101k" },
   "engines": { "orca": ">=1.4.248" },
