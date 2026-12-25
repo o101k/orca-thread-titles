@@ -3,8 +3,8 @@
   "execution": "trusted-worker",
   "id": "thread-titles",
   "name": "Thread Titles",
-  "description": "Name local Codex, Claude Team and Grok Build chats with explicit account controls.",
-  "version": "0.2.1",
+  "description": "Generate and regenerate Orca chat titles using your enabled Orca provider and model.",
+  "version": "0.3.0",
   "license": "MIT",
   "author": { "name": "o101k" },
   "engines": { "orca": ">=1.4.248" },
@@ -40,54 +40,33 @@
     "settings": [
       {
         "key": "provider",
-        "title": "Naming provider",
+        "title": "Provider",
         "type": "string",
-        "enum": ["same-agent", "codex", "claude", "grok", "off"],
-        "default": "same-agent",
-        "description": "Always requires the matching chat provider. Claude and Grok also require explicit setup."
+        "enum": ["auto", "codex", "claude", "grok", "off"],
+        "enumLabels": [
+          "Auto (use enabled Orca provider)",
+          "Codex",
+          "Claude",
+          "Grok",
+          "Off"
+        ],
+        "default": "auto",
+        "description": "Choose which enabled Orca provider generates titles, or pick provider and model in the Thread Titles panel."
       },
       {
         "key": "model",
-        "title": "Codex model (blank prefers a lightweight model)",
+        "title": "Model",
         "type": "string",
-        "default": ""
-      },
-      {
-        "key": "guidance",
-        "title": "Title style (up to 160 characters)",
-        "type": "string",
-        "default": "Use the conversation language and 3\u20137 words."
+        "default": "",
+        "placeholder": "Default (fast model)",
+        "description": "Model ID for the selected provider. Leave blank for the default fast model, or select one in the Thread Titles panel."
       },
       {
         "key": "automatic",
-        "title": "Name untitled local Codex chats on first completed turn",
+        "title": "Auto-name new chats",
         "type": "boolean",
         "default": false,
-        "description": "Only enable if every eligible chat may be sent to the current Codex account."
-      },
-      {
-        "key": "claudeEmail",
-        "title": "Claude Team email (opt in)",
-        "type": "string",
-        "default": ""
-      },
-      {
-        "key": "claudeOrg",
-        "title": "Claude Team organization ID",
-        "type": "string",
-        "default": ""
-      },
-      {
-        "key": "grokUser",
-        "title": "Grok SDK user ID (opt in)",
-        "type": "string",
-        "default": ""
-      },
-      {
-        "key": "grokTeam",
-        "title": "Grok SDK team ID",
-        "type": "string",
-        "default": ""
+        "description": "Automatically name untitled local chats after their first completed turn."
       }
     ]
   }

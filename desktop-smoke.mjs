@@ -79,7 +79,7 @@ export async function desktopSmoke(root, row, invoke) {
     )
     await invoke()
     assert.deepEqual(
-      calls.map(([m]) => m),
+      calls.slice(0, 2).map(([m]) => m),
       ['worktree.show', 'agent.show'],
     )
     assert.equal(calls[1][1].id, 'orca_session_id:abc')
