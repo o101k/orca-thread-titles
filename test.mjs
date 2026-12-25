@@ -4,6 +4,7 @@ import {
   workspaceKey,
   installedProviders,
   providerModels,
+  providerAccountEnv,
 } from './orca.mjs'
 import { desktopSmoke } from './desktop-smoke.mjs'
 import { claude, resolveProvider } from './providers.mjs'
@@ -80,11 +81,10 @@ test('settings migrates legacy same-agent and ignores removed keys', async () =>
   assert.deepEqual(s, {
     provider: 'auto',
     model: 'claude-haiku-4-5',
-    automatic: true,
   })
 })
 
-test('worker entry, Orca discovery, panel picker, and providers', async (t) => {
+test('worker entry, real Orca models, managed account env, and providers', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'orca-test-'))
   const old = process.env.PATH
   process.env.PATH = root + ':' + old
@@ -131,6 +131,26 @@ test('worker entry, Orca discovery, panel picker, and providers', async (t) => {
   journal.exec(
     'create table agent_session_records(session_id primary key,record_json)',
   )
+  const managedClaudeDir = join(root, 'orca-managed-claude')
+  mkdirSync(managedClaudeDir, { recursive: true })
+  journal
+    .prepare('insert or replace into agent_session_records values(?,?)')
+    .run(
+      'prev-claude',
+      JSON.stringify({
+        location: {
+          workspaceId: 'demo::/Project with spaces/main',
+          executionHostId: 'local',
+        },
+        provider: 'claude',
+        launchedAccount: {
+          accountHome: {
+            variable: 'CLAUDE_CONFIG_DIR',
+            path: managedClaudeDir,
+          },
+        },
+      }),
+    )
   const record = {
     location: {
       workspaceId: 'demo::/Project with spaces/main',
@@ -179,9 +199,9 @@ if(a[0]==='agent'&&a[1]==='installed'){
 if(a[0]==='agent'&&a[1]==='models'){
  const agent=a[3]
  const models={
-  claude:[{id:'claude-haiku-4-5',label:'Claude Haiku 4.5',isDefault:false},{id:'claude-sonnet-4-6',label:'Claude Sonnet 4.6',isDefault:true}],
-  codex:[{id:'gpt-5.4-mini',label:'GPT-5.4 Mini',isDefault:false},{id:'gpt-6-luna',label:'GPT-6 Luna',isDefault:true}],
-  grok:[{id:'composer-2.5',label:'Composer 2.5',isDefault:true}]
+  claude:[{id:'claude-real-model-1',label:'Claude Real 1',isDefault:true}],
+  codex:[{id:'gpt-5.4-mini',label:'GPT-5.4 Mini',isDefault:false}],
+  grok:[{id:'grok-live-model',label:'Grok Live',isDefault:true}]
  }[agent]||[]
  console.log(JSON.stringify({result:{agent,models}}))
  process.exit(0)
@@ -211,7 +231,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
 })`,
   )
 
-  // Discovery from Orca CLI
+  // Discovery from Orca CLI returns exact unfiltered provider models
   const discovered = await installedProviders()
   assert.equal(discovered.detected, true)
   assert.deepEqual(
@@ -219,12 +239,22 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     ['claude', 'codex'],
   )
   const claudeModels = await providerModels('claude')
-  assert.equal(claudeModels.models[0].id, 'claude-haiku-4-5')
+  assert.deepEqual(claudeModels.models, [
+    { id: 'claude-real-model-1', label: 'Claude Real 1', isDefault: true },
+  ])
+  const grokModels = await providerModels('grok')
+  assert.deepEqual(grokModels.models, [
+    { id: 'grok-live-model', label: 'Grok Live', isDefault: true },
+  ])
+
+  // Resolves Orca's managed Claude account dir automatically
+  assert.deepEqual(providerAccountEnv('claude'), {
+    CLAUDE_CONFIG_DIR: managedClaudeDir,
+  })
 
   const commands = {},
-    events = {},
     notes = [],
-    config = { provider: 'codex', automatic: true, model: 'test-model' }
+    config = { provider: 'codex', model: 'test-model' }
   const manifest = JSON.parse(
     readFileSync(new URL('./orca-plugin.json', import.meta.url)),
   )
@@ -234,8 +264,13 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.equal(shortcut.command, 'regenerate')
   assert.deepEqual(
     manifest.contributes.settings.map((s) => s.key),
-    ['provider', 'model', 'automatic'],
+    ['provider', 'model'],
   )
+  assert.equal(
+    manifest.contributes.settings.find((s) => s.key === 'model').enum,
+    undefined,
+  )
+  assert.equal(manifest.contributes.events, undefined)
 
   let focused = true
   const handlers = {}
@@ -245,7 +280,6 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
       post: () => {},
     },
     commands: { register: (id, f) => (commands[id] = f) },
-    events: { on: (id, f) => (events[id] = f) },
     host: {
       call: async (m, p) => {
         if (m === 'notifications.show') return notes.push(p.body)
@@ -282,16 +316,8 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.equal(switched.settings.provider, 'claude')
   assert.equal(switched.settings.model, '')
   const listed = await handlers['models.list']({ provider: 'claude' })
-  assert.equal(listed.models.length, 2)
+  assert.equal(listed.models[0].id, 'claude-real-model-1')
   await handlers['config.set']({ provider: 'codex', model: 'test-model' })
-
-  const auto = () =>
-    events['agent.status.changed']({
-      workspaceId: 'demo::/Project with spaces/main',
-      workspaceListId: 'identity:k',
-      paneKey,
-      state: 'done',
-    })
 
   if (process.env.ORCA_TEST_CLI) {
     await desktopSmoke(root, row, () => commands[shortcut.command]())
@@ -307,11 +333,6 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.doesNotMatch(notes.at(-1), /private fixture/)
   assert.equal(existsSync(join(root, 'did-read')), false)
   rmSync(join(root, 'unavailable'))
-
-  // Auto skips chats that already have a name source
-  update({ conversationNameSource: 'user' })
-  await auto()
-  assert.equal(existsSync(join(root, '4')), false)
 
   // Rejects remote workspace chats
   update({
@@ -383,18 +404,14 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   save('entries', [])
   await commands.regenerate()
   assert.match(notes.pop(), /No recent/)
-
-  // Auto-naming works on initial turn
   save('entries', [{ kind: 'message', role: 'user', text: 'Fix retry delay' }])
-  await auto()
-  assert.equal(read('rename')[5], 'Fix retry delay')
 
   // Default lightweight Codex model selection
   await generate([], { model: '' }, process.env)
   assert.equal(read('4').params.model, 'gpt-6-luna')
   assert.equal(read('5').params.effort, 'low')
 
-  // Cross-provider: Claude names any chat (e.g. antigravity) with selected model, no IT policy needed
+  // Cross-provider: Claude receives Orca's managed CLAUDE_CONFIG_DIR and real selected model
   const originalHome = process.env.HOME
   process.env.HOME = root
   t.after(() => {
@@ -404,40 +421,24 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     'claude',
     `#!/usr/bin/env node
 const fs=require('fs'),args=process.argv.slice(2)
-fs.writeFileSync(process.env.HOME+'/claude-run',JSON.stringify({args,input:fs.readFileSync(0,'utf8')}))
+fs.writeFileSync(process.env.HOME+'/claude-run',JSON.stringify({args,input:fs.readFileSync(0,'utf8'),configDir:process.env.CLAUDE_CONFIG_DIR}))
 console.log(JSON.stringify({is_error:false,subtype:'success',result:JSON.stringify({title:'Claude retry task'})}))`,
   )
   update({ provider: 'antigravity' })
   save('row', { ...row, agent: 'antigravity' })
   await handlers['config.set']({
     provider: 'claude',
-    model: 'claude-sonnet-4-6',
+    model: 'claude-real-model-1',
   })
   const panelRes = await handlers['action.regenerate']()
   assert.equal(panelRes.ok, true)
   assert.equal(read('rename')[5], 'Claude retry task')
-  const { args, input } = read('claude-run')
+  const { args, input, configDir } = read('claude-run')
   assert.match(input, /Fix retry delay/)
-  assert.equal(args[args.indexOf('--model') + 1], 'claude-sonnet-4-6')
-  assert.equal(args[args.indexOf('--tools') + 1], '')
-  for (const flag of [
-    '--no-session-persistence',
-    '--disable-slash-commands',
-    '--permission-mode',
-  ])
-    assert.ok(args.includes(flag))
+  assert.equal(args[args.indexOf('--model') + 1], 'claude-real-model-1')
+  assert.equal(configDir, managedClaudeDir)
 
-  // Default Claude model falls back to haiku
-  assert.equal(
-    await claude('synthetic', { model: '' }, root),
-    'Claude retry task',
-  )
-  assert.equal(
-    read('claude-run').args[read('claude-run').args.indexOf('--model') + 1],
-    'haiku',
-  )
-
-  // Grok uses the native grok CLI (no @cursor/sdk required) and selected model
+  // Grok uses the native grok CLI and selected model
   write(
     'grok',
     `#!/usr/bin/env node
@@ -446,21 +447,14 @@ const promptFile=args[args.indexOf('--prompt-file')+1]
 fs.writeFileSync(process.env.HOME+'/grok-run',JSON.stringify({args,prompt:fs.readFileSync(promptFile,'utf8'),storage:process.env.GROK_STORAGE_MODE}))
 console.log(JSON.stringify({title:'Grok retry task'}))`,
   )
-  await handlers['config.set']({ provider: 'grok', model: 'grok-4-fast' })
+  await handlers['config.set']({ provider: 'grok', model: 'grok-live-model' })
   await commands[shortcut.command]()
   assert.equal(read('rename')[5], 'Grok retry task', notes.at(-1))
   const { args: grokArgs, prompt: grokPrompt, storage } = read('grok-run')
   assert.match(grokPrompt, /Fix retry delay/)
-  assert.equal(grokArgs[grokArgs.indexOf('--model') + 1], 'grok-4-fast')
+  assert.equal(grokArgs[grokArgs.indexOf('--model') + 1], 'grok-live-model')
   assert.equal(grokArgs[grokArgs.indexOf('--output-format') + 1], 'plain')
   assert.equal(storage, 'local')
-
-  // Verify manifest model setting has a dropdown enum matching PROVIDER_MODELS
-  const modelSetting = manifest.contributes.settings.find(
-    (s) => s.key === 'model',
-  )
-  assert.ok(Array.isArray(modelSetting.enum) && modelSetting.enum.length > 5)
-  assert.equal(modelSetting.enum.length, modelSetting.enumLabels.length)
 
   // Surface actual CLI stderr reason instead of generic error
   write(

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
-import { accessSync, constants, readFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, readFileSync } from 'node:fs'
 import { join, isAbsolute } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 
@@ -191,46 +191,19 @@ export async function installedProviders() {
   }
 }
 
-export const PROVIDER_MODELS = {
-  claude: [
-    { id: 'haiku', label: 'Haiku' },
-    { id: 'sonnet', label: 'Sonnet' },
-    { id: 'opus', label: 'Opus' },
-    { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
-    { id: 'claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
-    { id: 'claude-opus-4-6', label: 'Claude Opus 4.6' },
-  ],
-  codex: [
-    { id: 'gpt-6-luna', label: 'GPT-6 Luna' },
-    { id: 'gpt-6-astra', label: 'GPT-6 Astra' },
-    { id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini' },
-    { id: 'gpt-5.4', label: 'GPT-5.4' },
-    { id: 'gpt-5.3-codex', label: 'GPT-5.3 Codex' },
-    { id: 'gpt-5.2-codex', label: 'GPT-5.2 Codex' },
-    { id: 'gpt-5.1-codex-mini', label: 'GPT-5.1 Codex Mini' },
-  ],
-  grok: [
-    { id: 'grok-4-fast-non-reasoning', label: 'Grok 4 Fast (non-reasoning)' },
-    { id: 'grok-4-fast', label: 'Grok 4 Fast' },
-    { id: 'grok-code-fast-1', label: 'Grok Code Fast 1' },
-    { id: 'grok-4', label: 'Grok 4' },
-    { id: 'grok-3-mini', label: 'Grok 3 Mini' },
-  ],
+const ACCOUNT_ENV_VARS = {
+  claude: 'CLAUDE_CONFIG_DIR',
+  codex: 'CODEX_HOME',
+  grok: 'GROK_HOME',
 }
-
-export const ALLOWED_MODELS = new Set([
-  '',
-  ...Object.values(PROVIDER_MODELS).flatMap((list) => list.map((m) => m.id)),
-])
 
 export async function providerModels(agent) {
   if (!SUPPORTED_PROVIDERS.includes(agent)) return { models: [] }
-  const fallback = PROVIDER_MODELS[agent] ?? []
   try {
     const res = await runCli(20000, 'agent', 'models', '--agent', agent)
     const raw = Array.isArray(res?.models) ? res.models : []
-    const live = raw
-      .filter((m) => typeof m?.id === 'string' && ALLOWED_MODELS.has(m.id.trim()))
+    const models = raw
+      .filter((m) => typeof m?.id === 'string' && m.id.trim())
       .map((m) => ({
         id: m.id.trim(),
         label:
@@ -239,10 +212,56 @@ export async function providerModels(agent) {
             : m.id.trim(),
         isDefault: m.isDefault === true,
       }))
-    return { models: live.length ? live : fallback }
-  } catch {
-    return { models: fallback }
+    return { models }
+  } catch (error) {
+    return { models: [], error: error.message }
   }
+}
+
+export function providerAccountEnv(provider, preferred) {
+  const expectedVar = ACCOUNT_ENV_VARS[provider]
+  if (!expectedVar) return {}
+  if (
+    preferred?.variable === expectedVar &&
+    typeof preferred.path === 'string' &&
+    isAbsolute(preferred.path) &&
+    existsSync(preferred.path)
+  ) {
+    return { [expectedVar]: preferred.path }
+  }
+  try {
+    const root = dataDir()
+    const rows = query(join(root, 'agent-session-domain.db'), (db) =>
+      db
+        .prepare(
+          `
+ SELECT json_extract(record_json,'$.launchedAccount.accountHome.variable') launchedVar,
+ json_extract(record_json,'$.launchedAccount.accountHome.path') launchedPath,
+ json_extract(record_json,'$.accountHome.variable') homeVar,
+ json_extract(record_json,'$.accountHome.path') homePath
+ FROM agent_session_records
+ WHERE json_extract(record_json,'$.provider')=?
+   AND json_extract(record_json,'$.location.executionHostId')='local'
+ ORDER BY rowid DESC LIMIT 20`,
+        )
+        .all(provider),
+    )
+    for (const row of rows) {
+      for (const [variable, path] of [
+        [row.launchedVar, row.launchedPath],
+        [row.homeVar, row.homePath],
+      ]) {
+        if (
+          variable === expectedVar &&
+          typeof path === 'string' &&
+          isAbsolute(path) &&
+          existsSync(path)
+        )
+          return { [expectedVar]: path }
+      }
+    }
+  } catch {}
+  return {}
 }
 
 // Plugin workspace IDs may be opaque identity keys. Persisted tabs use
@@ -326,6 +345,10 @@ export function selected(workspace) {
  json_extract(record_json,'$.conversationName') name,
  json_extract(record_json,'$.location.workspaceId') workspace,
  json_extract(record_json,'$.location.executionHostId') host,
+ json_extract(record_json,'$.launchedAccount.accountHome.variable') launchedVar,
+ json_extract(record_json,'$.launchedAccount.accountHome.path') launchedPath,
+ json_extract(record_json,'$.accountHome.variable') homeVar,
+ json_extract(record_json,'$.accountHome.path') homePath,
  json_extract(record_json,'$.provider') provider
  FROM agent_session_records WHERE session_id=?`,
         )
@@ -339,6 +362,12 @@ export function selected(workspace) {
       !provider
     )
       throw Error()
+    const accountHome =
+      record.launchedVar && record.launchedPath
+        ? { variable: record.launchedVar, path: record.launchedPath }
+        : record.homeVar && record.homePath
+          ? { variable: record.homeVar, path: record.homePath }
+          : null
     return {
       workspace,
       provider,
@@ -349,6 +378,7 @@ export function selected(workspace) {
       alias: tab.customLabel,
       source: record.source,
       name: record.name,
+      accountHome,
     }
   } catch {
     throw Error(

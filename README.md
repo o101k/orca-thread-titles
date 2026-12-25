@@ -1,6 +1,6 @@
 # Thread Titles for Orca
 
-Generate and regenerate short titles for your local Orca chats using the **provider and model already enabled in Orca**—no extra account IDs, policy files, or manual setup.
+Regenerate short titles for your local Orca chats using the **provider and model already enabled in Orca**.
 
 With any local chat focused, run **Regenerate title** from the command palette, press **⌘⌃⇧R** (macOS) / **Super+Ctrl+Shift+R** (Linux), or click **Regenerate title** in the **Thread Titles** right-sidebar panel. **Undo thread title** restores the previous title for the last rename.
 
@@ -9,16 +9,13 @@ With any local chat focused, run **Regenerate title** from the command palette, 
 Open the **Thread Titles** panel in Orca's right sidebar and pick:
 
 1. **Provider** — populated automatically from the agents enabled in Orca (`orca agent installed`), or **Auto** to follow your enabled Orca provider.
-2. **Model** — populated automatically from Orca's model catalog (`orca agent models --agent <provider>`), or **Default (fast model)**.
-3. **Auto-name new chats** (optional) — automatically names untitled local chats after their first completed turn.
-
-The same three settings (**Provider**, **Model**, **Auto-name new chats**) are also available under **Settings → Plugins → Thread Titles**.
+2. **Model** — populated directly from each provider's actual Orca model catalog (`orca agent models --agent <provider>`), or **Default**.
 
 ## Providers
 
-- **Codex** — uses the installed `codex` CLI in an isolated, ephemeral read-only thread (no tools). Blank model prefers a lightweight model (`gpt-6-luna`, `gpt-5.4-mini`, `gpt-5.1-codex-mini`) or the CLI default.
-- **Claude** — uses the installed `claude` CLI in print mode (`-p`) with `--tools ""`, `--disable-slash-commands`, `--no-session-persistence`, and `--max-turns 1`. Blank model defaults to `haiku`.
-- **Grok** — uses the installed `grok` CLI (`--output-format plain`, read-only tool filter, `GROK_STORAGE_MODE=local`). No extra SDK install required.
+- **Codex** — uses the installed `codex` CLI in an isolated, ephemeral read-only thread (no tools), reusing Orca's active `CODEX_HOME` when set.
+- **Claude** — uses the installed `claude` CLI in print mode (`-p`) with `--tools ""`, `--disable-slash-commands`, `--no-session-persistence`, and `--max-turns 1`, reusing Orca's active `CLAUDE_CONFIG_DIR` managed account when present.
+- **Grok** — uses the installed `grok` CLI (`--output-format plain`, read-only tool filter, `GROK_STORAGE_MODE=local`), reusing Orca's active `GROK_HOME` when present.
 
 ## Install and update
 
@@ -29,13 +26,6 @@ orca plugin install https://github.com/o101k/orca-thread-titles.git --ref master
 ```
 
 Update with `orca plugin update o101k.thread-titles`, or remove with `orca plugin uninstall o101k.thread-titles`.
-
-For local development:
-
-```sh
-orca plugin validate .
-orca plugin dev load .
-```
 
 ## Tests
 

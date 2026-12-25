@@ -24,7 +24,6 @@ export async function settings(orca) {
   return {
     provider: rawProvider,
     model,
-    automatic: s.automatic === true,
   }
 }
 
@@ -79,10 +78,6 @@ export default function activate(orca) {
     if (nextModel.length > 120 || /\p{C}/u.test(nextModel))
       throw Error('Invalid model ID.')
     if (nextProvider === 'off') nextModel = ''
-    const nextAutomatic =
-      patch?.automatic !== undefined
-        ? patch.automatic === true
-        : current.automatic
 
     if (nextProvider !== current.provider)
       await orca.host.call('settings.set', {
@@ -91,11 +86,6 @@ export default function activate(orca) {
       })
     if (nextModel !== current.model)
       await orca.host.call('settings.set', { key: 'model', value: nextModel })
-    if (nextAutomatic !== current.automatic)
-      await orca.host.call('settings.set', {
-        key: 'automatic',
-        value: nextAutomatic,
-      })
     return panelState()
   })
 
@@ -105,49 +95,15 @@ export default function activate(orca) {
     return providerModels(provider)
   })
 
-  async function run(action, event) {
-    const auto = action === 'auto',
-      undo = action === 'undo'
+  async function run(action) {
+    const undo = action === 'undo'
     if (busy) return { ok: false, message: 'Already updating title.' }
     busy = true
     try {
       const config = await settings(orca)
-      if (auto && (!config.automatic || config.provider === 'off'))
-        return { ok: false }
       if (!undo && config.provider === 'off')
         throw Error('Thread Titles is off. Choose a provider in Thread Titles.')
-      if (auto) {
-        const ctx = await orca.host.call('workspace.readContext')
-        if (
-          !ctx?.workspaceId ||
-          ctx.workspaceId !== (event.workspaceListId ?? event.workspaceId)
-        )
-          return { ok: false }
-        let focus
-        try {
-          focus = selected(event.workspaceId)
-        } catch {
-          return { ok: false }
-        }
-        if (
-          !event.paneKey?.startsWith(
-            'structured-agent-session-' + focus.id + ':',
-          ) ||
-          focus.alias ||
-          focus.source
-        )
-          return { ok: false }
-      }
       const before = await snapshot(orca, !undo)
-      if (
-        auto &&
-        (!before.initial ||
-          before.paneKey !== event.paneKey ||
-          before.workspace !== event.workspaceId ||
-          before.alias ||
-          before.source)
-      )
-        return { ok: false }
       if (
         undo &&
         (!last ||
@@ -255,9 +211,6 @@ export default function activate(orca) {
         clearTimeout(timer)
       }
     })
-  orca.events.on('agent.status.changed', (event) => {
-    if (event.state === 'done' && event.workspaceId) return run('auto', event)
-  })
 }
 
 function pickTarget({
