@@ -1,0 +1,58 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "thread-titles",
+  "name": "Thread Titles",
+  "description": "Name local Codex chats from recent conversation using the signed-in Codex CLI.",
+  "version": "0.1.0",
+  "license": "MIT",
+  "author": { "name": "o101k" },
+  "engines": { "orca": ">=1.4.248" },
+  "pluginApi": 1,
+  "main": "index.mjs",
+  "capabilities": [
+    { "kind": "workspace:read" },
+    { "kind": "agent:read" },
+    { "kind": "notifications:show" },
+    { "kind": "settings:own" }
+  ],
+  "contributes": {
+    "commands": [
+      { "id": "regenerate", "title": "Regenerate title", "when": "workspace" },
+      { "id": "undo", "title": "Undo thread title", "when": "workspace" }
+    ],
+    "keybindings": [
+      { "command": "regenerate", "key": "Mod+Alt+Shift+T", "when": "workspace" }
+    ],
+    "events": [{ "on": "agent.status.changed" }],
+    "settings": [
+      {
+        "key": "provider",
+        "title": "Naming provider",
+        "type": "string",
+        "enum": ["same-agent", "codex", "off"],
+        "default": "same-agent",
+        "description": "Both enabled modes require a local Codex chat and use the current ChatGPT login in Codex."
+      },
+      {
+        "key": "model",
+        "title": "Codex model (blank uses default)",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "guidance",
+        "title": "Title style (up to 160 characters)",
+        "type": "string",
+        "default": "Use the conversation language and 3–7 words."
+      },
+      {
+        "key": "automatic",
+        "title": "Name untitled local Codex chats on first completed turn",
+        "type": "boolean",
+        "default": false,
+        "description": "Only enable if every eligible chat may be sent to the current Codex account."
+      }
+    ]
+  }
+}
