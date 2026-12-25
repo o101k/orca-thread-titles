@@ -2,8 +2,8 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import { accessSync, constants, existsSync, readFileSync } from 'node:fs'
-import { join, isAbsolute } from 'node:path'
-import { homedir, tmpdir } from 'node:os'
+import { join, isAbsolute, resolve } from 'node:path'
+import { homedir, tmpdir, userInfo } from 'node:os'
 
 function augmentedPath(rawPath = process.env.PATH || '') {
   const home = homedir()
@@ -43,27 +43,39 @@ export function resolveBinary(name, env = environment()) {
   return name
 }
 
+const STRIP_CHILD_ENV = [
+  'ELECTRON_RUN_AS_NODE',
+  'ORCA_AGENT_SESSION_ID',
+  'ORCA_AGENT_SESSION_SPAWN_TOKEN',
+  'ORCA_STRUCTURED_SESSION',
+  'ORCA_CHAT_SCRATCH_DIR',
+  'ORCA_CHAT_VISUALS_DIR',
+  'ORCA_ENVIRONMENT',
+  'ORCA_PAIRING_CODE',
+  'CLAUDECODE',
+  'CLAUDE_CODE_SESSION_ID',
+  'CLAUDE_CODE_HOST_SESSION_ID',
+  'CLAUDE_CODE_CHILD_SESSION',
+  'CLAUDE_CODE_SESSION_ATTENDED',
+  'CLAUDE_CODE_MESSAGING_SOCKET',
+  'CLAUDE_CODE_MESSAGING_TOKEN',
+  'CLAUDE_CODE_EXECPATH',
+  'CLAUDE_CODE_DESKTOP_APP_VERSION',
+  'CLAUDE_EFFORT',
+  'CLAUDE_PID',
+  'CLAUDE_AGENT_SDK_VERSION',
+]
+
 export function environment() {
-  const env = Object.fromEntries(
-    [
-      'HOME',
-      'PATH',
-      'TMPDIR',
-      'LANG',
-      'XDG_CONFIG_HOME',
-      'XDG_RUNTIME_DIR',
-      'DBUS_SESSION_BUS_ADDRESS',
-      'CLAUDE_CONFIG_DIR',
-      'CODEX_HOME',
-      'GROK_HOME',
-      'ANTHROPIC_API_KEY',
-      'OPENAI_API_KEY',
-      'XAI_API_KEY',
-    ]
-      .filter((k) => process.env[k])
-      .map((k) => [k, process.env[k]]),
-  )
+  const env = { ...process.env }
+  for (const key of STRIP_CHILD_ENV) delete env[key]
   env.PATH = augmentedPath(env.PATH)
+  if (!env.USER) {
+    try {
+      env.USER = userInfo().username
+    } catch {}
+  }
+  if (!env.LOGNAME && env.USER) env.LOGNAME = env.USER
   return env
 }
 const dataDir = () =>
@@ -221,14 +233,23 @@ export async function providerModels(agent) {
 export function providerAccountEnv(provider, preferred) {
   const expectedVar = ACCOUNT_ENV_VARS[provider]
   if (!expectedVar) return {}
-  if (
-    preferred?.variable === expectedVar &&
-    typeof preferred.path === 'string' &&
-    isAbsolute(preferred.path) &&
-    existsSync(preferred.path)
-  ) {
-    return { [expectedVar]: preferred.path }
+  // Setting CLAUDE_CONFIG_DIR even to ~/.claude changes Claude Code's macOS
+  // Keychain service hash and hides the default terminal login. Only set it
+  // for non-default Orca-managed account directories.
+  const defaultHome = resolve(join(homedir(), '.' + provider))
+  const pick = (variable, path) => {
+    if (
+      variable !== expectedVar ||
+      typeof path !== 'string' ||
+      !isAbsolute(path) ||
+      !existsSync(path)
+    )
+      return null
+    if (resolve(path) === defaultHome) return {}
+    return { [expectedVar]: path }
   }
+  const preferredPick = pick(preferred?.variable, preferred?.path)
+  if (preferredPick) return preferredPick
   try {
     const root = dataDir()
     const rows = query(join(root, 'agent-session-domain.db'), (db) =>
@@ -251,13 +272,8 @@ export function providerAccountEnv(provider, preferred) {
         [row.launchedVar, row.launchedPath],
         [row.homeVar, row.homePath],
       ]) {
-        if (
-          variable === expectedVar &&
-          typeof path === 'string' &&
-          isAbsolute(path) &&
-          existsSync(path)
-        )
-          return { [expectedVar]: path }
+        const chosen = pick(variable, path)
+        if (chosen) return chosen
       }
     }
   } catch {}
