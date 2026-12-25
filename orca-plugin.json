@@ -3,8 +3,8 @@
   "execution": "trusted-worker",
   "id": "thread-titles",
   "name": "Thread Titles",
-  "description": "Name local Codex chats from recent conversation using the signed-in Codex CLI.",
-  "version": "0.1.0",
+  "description": "Name local Codex, Claude Team and Grok Build chats with explicit account controls.",
+  "version": "0.2.0",
   "license": "MIT",
   "author": { "name": "o101k" },
   "engines": { "orca": ">=1.4.248" },
@@ -42,9 +42,9 @@
         "key": "provider",
         "title": "Naming provider",
         "type": "string",
-        "enum": ["same-agent", "codex", "off"],
+        "enum": ["same-agent", "codex", "claude", "grok", "off"],
         "default": "same-agent",
-        "description": "Both enabled modes require a local Codex chat and use the current ChatGPT login in Codex."
+        "description": "Always requires the matching chat provider. Claude and Grok also require explicit setup."
       },
       {
         "key": "model",
@@ -56,7 +56,7 @@
         "key": "guidance",
         "title": "Title style (up to 160 characters)",
         "type": "string",
-        "default": "Use the conversation language and 3–7 words."
+        "default": "Use the conversation language and 3\u20137 words."
       },
       {
         "key": "automatic",
@@ -64,6 +64,30 @@
         "type": "boolean",
         "default": false,
         "description": "Only enable if every eligible chat may be sent to the current Codex account."
+      },
+      {
+        "key": "claudeEmail",
+        "title": "Claude Team email (opt in)",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "claudeOrg",
+        "title": "Claude Team organization ID",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "grokUser",
+        "title": "Grok SDK user ID (opt in)",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "grokTeam",
+        "title": "Grok SDK team ID",
+        "type": "string",
+        "default": ""
       }
     ]
   }

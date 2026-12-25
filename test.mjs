@@ -1,3 +1,6 @@
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
+import { claude, checkPolicy } from './providers.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -142,7 +145,8 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     (k) => k.key === 'Cmd+Ctrl+Shift+R',
   )
   assert.equal(shortcut.command, 'regenerate')
-  let focused = true
+  let sameAccount = true,
+    focused = true
   const handlers = {}
   let decide = () => true,
     prompts = 0
@@ -155,7 +159,10 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
         prompts++
         const answer = handlers['confirmation.answer']
         assert.equal(answer({ id: 'obsolete', accept: true }), false)
-        assert.equal(answer({ id: prompt.id, accept: decide() }), true)
+        assert.equal(
+          answer({ id: prompt.id, accept: decide(), sameAccount }),
+          true,
+        )
         assert.equal(answer({ id: prompt.id, accept: true }), false)
       },
     },
@@ -269,6 +276,160 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   await generate([], { model: '' }, process.env)
   assert.equal(read('5').params.model, 'gpt-6-luna')
   assert.equal(read('6').params.effort, 'low')
+  // Synthetic provider homes only. Do not load the tester's SDK or credentials.
+  const originalHome = process.env.HOME
+  process.env.HOME = root
+  t.after(() => {
+    process.env.HOME = originalHome
+  })
+  const sdk = join(
+    root,
+    '.local/share/orca-thread-titles/node_modules/@cursor/sdk',
+  )
+  mkdirSync(sdk, { recursive: true })
+  writeFileSync(
+    join(sdk, 'package.json'),
+    JSON.stringify({ name: '@cursor/sdk', version: '1.7.0' }),
+  )
+  writeFileSync(
+    join(sdk, 'sqlite.js'),
+    'exports.SqliteLocalAgentStore={open:async()=>({dispose(){}})}',
+  )
+  writeFileSync(
+    join(sdk, 'index.js'),
+    `
+    const fs=require('fs')
+    exports.Cursor={auth:{status:async()=>({status:'logged-in',backendUrl:'https://api2.cursor.sh'})},me:async({teamId})=>({userId:teamId===7?42:0})}
+    exports.Agent={create:async options=>{
+      fs.appendFileSync(process.env.HOME+'/creates','1')
+      if(fs.readFileSync(process.env.HOME+'/mode','utf8')==='unsupported')throw Error('sandbox unavailable')
+      return {send:async prompt=>{
+        fs.writeFileSync(process.env.HOME+'/grok-run',JSON.stringify({prompt,options}))
+        return {wait:async()=>({status:'finished',result:JSON.stringify({title:'Grok retry task'})})}
+      },close(){}}
+    }}
+  `,
+  )
+  const grokHome = { variable: 'GROK_HOME', path: join(root, '.grok') }
+  update({ provider: 'grok', accountHome: grokHome })
+  save('row', { ...row, agent: 'grok' })
+  config.grokUser = '42'
+  config.grokTeam = '7'
+  config.provider = 'claude'
+  await commands.regenerate()
+  assert.match(notes.pop(), /does not match/)
+  config.provider = 'same-agent'
+  const count = prompts
+  await auto()
+  assert.equal(prompts, count)
+  sameAccount = false
+  await commands.regenerate()
+  assert.ok(!existsSync(join(root, 'creates')))
+  sameAccount = true
+  config.grokUser = '43'
+  await commands.regenerate()
+  assert.match(notes.pop(), /Grok failed/)
+  assert.ok(!existsSync(join(root, 'creates')))
+  config.grokUser = '42'
+  write('mode', 'unsupported')
+  await commands.regenerate()
+  assert.equal(read('creates'), 1)
+  assert.ok(!existsSync(join(root, 'grok-run')))
+  write('mode', 'ok')
+  await commands[shortcut.command]()
+  assert.equal(read('rename')[5], 'Grok retry task', notes.at(-1))
+  const { options, prompt: grokPrompt } = read('grok-run')
+  assert.match(grokPrompt, /Fix retry delay/)
+  assert.deepEqual(options.tools, [])
+  assert.deepEqual(options.mcpServers, {})
+  assert.deepEqual(options.local.settingSources, [])
+  assert.equal(options.local.sandboxOptions.enabled, true)
+  assert.equal(options.teamId, 7)
+  assert.equal(existsSync(options.local.cwd), false)
+  const accountHome = {
+    variable: 'CLAUDE_CONFIG_DIR',
+    path: join(root, '.claude'),
+  }
+  update({
+    provider: 'claude',
+    accountHome,
+    launchedAccount: { accountHome, route: 'system' },
+  })
+  save('row', { ...row, agent: 'claude' })
+  config.claudeEmail = 'tester@example.invalid'
+  config.claudeOrg = 'test-team'
+  write(
+    'claude',
+    `#!/usr/bin/env node
+const fs=require('fs'),args=process.argv.slice(2)
+if(args.includes('--version'))console.log('2.1.358 (Claude Code)')
+else if(args.includes('auth'))console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai',apiProvider:'firstParty',subscriptionType:'team',orgId:'test-team',email:'tester@example.invalid',configDirectory:process.env.HOME+'/.claude'}))
+else{
+ fs.writeFileSync(process.env.HOME+'/claude-run',JSON.stringify({args,input:fs.readFileSync(0,'utf8')}))
+ console.log(JSON.stringify({is_error:false,subtype:'success',result:JSON.stringify({title:'Claude retry task'})}))
+}`,
+  )
+  const verify = async () => '2.1.358'
+  await assert.rejects(
+    claude('synthetic', { ...config, claudeOrg: 'other' }, root, verify),
+    /Team account/,
+  )
+  assert.ok(!existsSync(join(root, 'claude-run')))
+  assert.equal(
+    await claude('synthetic', config, root, verify),
+    'Claude retry task',
+  )
+  const { args, input } = read('claude-run')
+  assert.equal(input, 'synthetic')
+  for (const flag of [
+    '--safe-mode',
+    '--no-session-persistence',
+    '--strict-mcp-config',
+    '--disable-slash-commands',
+  ])
+    assert.ok(args.includes(flag))
+  assert.equal(args[args.indexOf('--tools') + 1], '')
+  // Exercise the full command against an emulated IT-owned policy file.
+  const diskStat = fsPromises.lstat,
+    diskRead = fsPromises.readFile
+  const dir = '/etc/orca-thread-titles'
+  let allow = false
+  const stat = t.mock.method(fsPromises, 'lstat', (file, ...args) => {
+    if (file !== dir && file !== dir + '/claude.json')
+      return diskStat(file, ...args)
+    return {
+      isDirectory: () => file === dir,
+      isFile: () => file !== dir,
+      uid: 0,
+      mode: 0o644,
+      size: 200,
+    }
+  })
+  const readPolicy = t.mock.method(fsPromises, 'readFile', (file, ...args) =>
+    file === dir + '/claude.json'
+      ? JSON.stringify({
+          orgId: 'test-team',
+          noManagedExecution: allow,
+          version: '2.1.358',
+          expires: new Date(Date.now() + 3600000),
+        })
+      : diskRead(file, ...args),
+  )
+  syncBuiltinESMExports()
+  try {
+    await commands[shortcut.command]()
+    assert.match(notes.pop(), /administrator/)
+    assert.equal(read('rename')[5], 'Grok retry task')
+    allow = true
+    await commands[shortcut.command]()
+    assert.equal(read('rename')[5], 'Claude retry task', notes.at(-1))
+    assert.match(read('claude-run').input, /Fix retry delay/)
+  } finally {
+    stat.mock.restore()
+    readPolicy.mock.restore()
+    syncBuiltinESMExports()
+  }
+  await assert.rejects(checkPolicy(config, root), /administrator/)
   write('mode', 'hang')
   await assert.rejects(generate([], {}, process.env, 100), /timed out/)
   await assert.rejects(generate([], {}, { PATH: profile }), /unavailable/)

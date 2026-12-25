@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { snapshot, environment, cli, selected } from './orca.mjs'
-import { generate } from './codex.mjs'
+import { snapshot, cli, selected } from './orca.mjs'
+import { nameChat, route } from './providers.mjs'
 import { isDeepStrictEqual as equal } from 'node:util'
 
 export async function settings(orca) {
@@ -12,7 +12,7 @@ export async function settings(orca) {
     automatic = false,
   } = s
   if (
-    !['same-agent', 'codex', 'off'].includes(provider) ||
+    !['same-agent', 'codex', 'claude', 'grok', 'off'].includes(provider) ||
     typeof model !== 'string' ||
     !/^([a-zA-Z0-9][\w.-]{0,79})?$/.test(model) ||
     typeof guidance !== 'string' ||
@@ -20,7 +20,14 @@ export async function settings(orca) {
     /\p{C}/u.test(guidance)
   )
     throw Error('Check provider, model and title guidance.')
-  return { provider, model, guidance, automatic: automatic === true }
+  const pins = {}
+  for (const key of ['claudeEmail', 'claudeOrg', 'grokUser', 'grokTeam']) {
+    const v = s[key] ?? ''
+    if (typeof v !== 'string' || v.length > 150 || /\p{C}/u.test(v))
+      throw Error('Check account settings.')
+    pins[key] = v.trim()
+  }
+  return { provider, model, guidance, automatic: automatic === true, ...pins }
 }
 
 let disposed = false,
@@ -44,14 +51,19 @@ export default function activate(orca) {
   orca.panels.handle('confirmation.answer', (answer) => {
     if (!pending || !pending.seen || answer?.id !== pending.prompt.id)
       return false
-    pending.finish(answer.accept === true)
+    pending.finish(
+      answer.accept === true &&
+        (!pending.prompt.verifyAccount || answer.sameAccount === true),
+    )
     return true
   })
-  function confirmTitle(target) {
+  function confirmTitle(target, account) {
     return new Promise((resolve) => {
       const expires = Date.now() + 45000
       const prompt = {
         id: randomUUID(),
+        account,
+        verifyAccount: target.provider !== 'codex',
         title: target.title || 'Untitled chat',
         expires,
       }
@@ -104,6 +116,8 @@ export default function activate(orca) {
           !event.paneKey?.startsWith(
             'structured-agent-session-' + focus.id + ':',
           ) ||
+          focus.provider !== 'codex' ||
+          !['same-agent', 'codex'].includes(config.provider) ||
           focus.alias ||
           focus.source
         )
@@ -112,7 +126,7 @@ export default function activate(orca) {
       let approved
       if (action === 'regenerate') {
         const target = await snapshot(orca, false)
-        if (!(await confirmTitle(target))) return
+        if (!(await confirmTitle(target, route(target, config)))) return
         if (
           !equal(target, await snapshot(orca, false)) ||
           !equal(config, await settings(orca)) ||
@@ -121,14 +135,19 @@ export default function activate(orca) {
           throw Error('Chat, focus or settings changed. Retry.')
         approved = target
       }
-      const before = await snapshot(orca, !undo)
+      const before = await snapshot(
+        orca,
+        !undo,
+        auto ? 'codex' : approved?.provider,
+      )
       if (approved) {
         const { messages, initial, ...actual } = before
         if (!equal(approved, actual)) throw Error('Chat changed. Retry.')
       }
       if (
         auto &&
-        (!before.initial ||
+        (before.provider !== 'codex' ||
+          !before.initial ||
           before.paneKey !== event.paneKey ||
           before.workspace !== event.workspaceId ||
           before.alias ||
@@ -138,6 +157,7 @@ export default function activate(orca) {
       if (
         undo &&
         (!last ||
+          last.provider !== before.provider ||
           last.id !== before.id ||
           last.profile !== before.profile ||
           last.workspace !== before.workspace ||
@@ -147,7 +167,11 @@ export default function activate(orca) {
       )
         throw Error('No unchanged title to undo in this chat.')
       const current = async () => {
-        const now = await snapshot(orca, !undo)
+        const now = await snapshot(
+          orca,
+          !undo,
+          auto ? 'codex' : approved?.provider,
+        )
         if (
           (await orca.host.call('workspace.readContext'))?.workspaceId !==
             before.contextId ||
@@ -162,7 +186,7 @@ export default function activate(orca) {
       if (undo) title = last.previous
       else {
         await current()
-        title = await generate(before.messages, config, environment())
+        title = await nameChat(before, config)
       }
       await current()
       if (title === before.title) return notify('Title already matches.')
@@ -179,6 +203,7 @@ export default function activate(orca) {
       last =
         !undo && before.title && !before.title.startsWith('-')
           ? {
+              provider: before.provider,
               id: before.id,
               profile: before.profile,
               workspace: before.workspace,

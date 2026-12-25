@@ -97,6 +97,9 @@ export function selected(workspace) {
  json_extract(record_json,'$.launchedAccount.route') route,
  json_extract(record_json,'$.location.workspaceId') workspace,
  json_extract(record_json,'$.location.executionHostId') host,
+ json_extract(record_json,'$.accountHome.variable') variable,
+ json_extract(record_json,'$.launchedAccount.accountId') accountId,
+ json_array_length(record_json,'$.pastConversations') history,
  json_extract(record_json,'$.provider') provider
  FROM agent_session_records WHERE session_id=?`,
         )
@@ -106,14 +109,22 @@ export function selected(workspace) {
     if (
       record.host !== 'local' ||
       record.workspace !== workspace ||
-      record.provider !== 'codex' ||
-      record.home !== join(homedir(), '.codex') ||
+      !['claude', 'codex', 'grok'].includes(provider) ||
+      record.home !== join(homedir(), '.' + provider) ||
+      record.history > 0 ||
+      (provider === 'claude' &&
+        (record.variable !== 'CLAUDE_CONFIG_DIR' ||
+          record.launched !== record.home ||
+          record.route !== 'system')) ||
+      (provider === 'grok' &&
+        (record.variable !== 'GROK_HOME' || record.accountId != null)) ||
       (record.launched && record.launched !== record.home) ||
       (record.route && record.route !== 'system')
     )
       throw Error()
     return {
       workspace,
+      provider,
       profile,
       id,
       tab: tab.id,
@@ -126,7 +137,7 @@ export function selected(workspace) {
     // Refuse before agent read. Never reroute an unsupported chat to Codex.
     if (provider === 'claude')
       throw Error(
-        'Claude subscription routing is unsupported. No messages sent.',
+        'Select a local Claude chat with a verified system login. No messages sent.',
       )
     if (provider === 'antigravity')
       throw Error(
@@ -134,14 +145,14 @@ export function selected(workspace) {
       )
     if (['grok', 'cursor', 'grok-build'].includes(provider))
       throw Error(
-        'Grok Build lacks a verified keyless, tool-free path. No messages sent.',
+        'Select a local Grok Build chat with a verified system login. No messages sent.',
       )
     throw Error(
-      'Select a local system-account Codex chat and wait for Orca to save focus.',
+      'Select a local system-account chat and wait for Orca to save focus.',
     )
   }
 }
-export async function snapshot(orca, withMessages = true) {
+export async function snapshot(orca, withMessages = true, expected) {
   const context = await orca.host.call('workspace.readContext')
   if (!context?.workspaceId || process.platform === 'win32')
     throw Error('Select a local macOS or Linux workspace.')
@@ -157,11 +168,15 @@ export async function snapshot(orca, withMessages = true) {
     workspace = worktree.id
   }
   const target = selected(workspace)
+  if (expected && target.provider !== expected)
+    throw Error('Chat provider changed. Retry.')
   const address = 'orca_session_id:' + target.id
   const show = await cli('agent', 'show', '--id', address)
   const row = show.places?.[0]
   const matches = (r) =>
-    r?.orcaSessionId === target.id && r.kind === 'chat' && r.agent === 'codex'
+    r?.orcaSessionId === target.id &&
+    r.kind === 'chat' &&
+    r.agent === target.provider
   if (
     show.kind !== 'chat' ||
     show.orcaSessionId !== target.id ||
