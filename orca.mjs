@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { DatabaseSync } from 'node:sqlite'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, isAbsolute } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 
 export function environment() {
@@ -27,22 +27,123 @@ const dataDir = () =>
     process.platform === 'darwin' ? 'Library/Application Support' : '.config',
     'orca',
   )
-export async function cli(...args) {
-  try {
-    const { stdout } = await promisify(execFile)('orca', [...args, '--json'], {
-      cwd: tmpdir(),
-      env: { ...environment(), ORCA_USER_DATA_PATH: dataDir() },
-      timeout: 7000,
-      maxBuffer: 4000000,
-    })
-    const { result } = JSON.parse(stdout)
-    if (result) return result
-  } catch {}
-  throw Error(
-    'Orca ' +
-      args.slice(0, 2).join(' ') +
-      ' failed. Check CLI, local session and app version.',
+// The packaged launcher selects Bun, Orca Agents or Electron's Node mode.
+// Finder often gives workers a PATH without the terminal's orca symlink.
+export function launcher(runtime = process) {
+  if (runtime.platform !== 'darwin') return 'orca'
+  for (const path of [
+    runtime.resourcesPath,
+    runtime.env.ORCA_APP_RESOURCES_PATH,
+    runtime.execPath,
+  ]) {
+    if (typeof path !== 'string' || !isAbsolute(path)) continue
+    const app = path.match(/^(.+?\.app\/Contents)\//)
+    if (app) return join(app[1], 'Resources', 'bin', 'orca')
+  }
+  return 'orca'
+}
+
+export function diagnostic(operation, failure) {
+  const prefix = 'Orca ' + operation + ': '
+  if (
+    failure.code === 'ENOENT' ||
+    failure.code === 'EACCES' ||
+    failure.code === 127
   )
+    return (
+      prefix +
+      'CLI unavailable. Update or reinstall Orca and restart the desktop app.'
+    )
+  if (failure.killed || failure.code === 'ETIMEDOUT')
+    return prefix + 'timed out. Wait for Orca to finish loading and retry.'
+  let code
+  try {
+    code = JSON.parse(failure.stdout).error.code
+  } catch {}
+  if (
+    [
+      'runtime_unavailable',
+      'runtime_restarting',
+      'runtime_not_running',
+      'runtime_disconnected',
+    ].includes(code)
+  )
+    return (
+      prefix +
+      'local runtime unavailable. Restart Orca with the same profile and retry.'
+    )
+  if (
+    ['agent_unknown', 'agent_unavailable', 'agent_no_transcript'].includes(code)
+  )
+    return prefix + 'chat unavailable. Reopen the local chat and retry.'
+  if (
+    [
+      'invalid_argument',
+      'unknown_command',
+      'method_not_found',
+      'not_supported',
+    ].includes(code)
+  )
+    return (
+      prefix + 'command unsupported. Update Orca Desktop and its CLI together.'
+    )
+  return (
+    prefix +
+    'no confirmed response. Check the chat and run orca --version in Orca’s terminal.'
+  )
+}
+
+export async function cli(...args) {
+  const env = environment()
+  // Never inherit a paired-host selector, shell session or Electron/Bun mode.
+  env.ORCA_USER_DATA_PATH = dataDir()
+  if (process.platform === 'darwin')
+    env.PATH = [env.PATH, '/usr/bin', '/bin'].filter(Boolean).join(':')
+  try {
+    const { stdout } = await promisify(execFile)(
+      launcher(),
+      [...args, '--environment', 'local', '--json'],
+      { cwd: tmpdir(), env, timeout: 7000, maxBuffer: 4000000 },
+    )
+    const reply = JSON.parse(stdout)
+    if (reply.ok === false || !reply.result)
+      throw Object.assign(new Error(), { stdout })
+    return reply.result
+  } catch (error) {
+    throw Error(diagnostic(args.slice(0, 2).join(' '), error))
+  }
+}
+
+// Plugin workspace IDs may be opaque identity keys. Persisted tabs use
+// repoId::path, including existing checkouts and non-Git folder projects.
+export async function workspaceKey(orca, id) {
+  if (!id.startsWith('identity:')) return id
+  let listing
+  try {
+    listing = await orca.host.call('workspace.list')
+  } catch {
+    throw Error(
+      'Workspace listing unavailable. Update Orca and check workspace access.',
+    )
+  }
+  const rows = listing?.workspaces?.filter((row) => row.id === id)
+  if (rows?.length !== 1)
+    throw Error(
+      'Focused workspace missing or ambiguous. Reselect it after Orca finishes loading.',
+    )
+  const [row] = rows
+  if (
+    (row.hostId ?? 'local') !== 'local' ||
+    !['worktree', 'folder'].includes(row.kind) ||
+    typeof row.projectId !== 'string' ||
+    !row.projectId ||
+    typeof row.path !== 'string' ||
+    !isAbsolute(row.path)
+  )
+    throw Error(
+      'Cannot verify this workspace on the local host. Select a local chat.',
+    )
+  return row.projectId + '::' + row.path
 }
 function query(path, fn) {
   const db = new DatabaseSync(path, { readOnly: true })
@@ -156,17 +257,7 @@ export async function snapshot(orca, withMessages = true, expected) {
   const context = await orca.host.call('workspace.readContext')
   if (!context?.workspaceId || process.platform === 'win32')
     throw Error('Select a local macOS or Linux workspace.')
-  let workspace = context.workspaceId
-  if (workspace.startsWith('identity:')) {
-    const { worktree } = await cli('worktree', 'show', '--worktree', workspace)
-    if (
-      !worktree?.id ||
-      'identity:' + worktree.identity?.key !== workspace ||
-      (worktree.hostId ?? 'local') !== 'local'
-    )
-      throw Error('Cannot confirm local workspace.')
-    workspace = worktree.id
-  }
+  const workspace = await workspaceKey(orca, context.workspaceId)
   const target = selected(workspace)
   if (expected && target.provider !== expected)
     throw Error('Chat provider changed. Retry.')

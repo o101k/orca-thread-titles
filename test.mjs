@@ -1,3 +1,5 @@
+import { launcher, diagnostic, workspaceKey } from './orca.mjs'
+import { desktopSmoke } from './desktop-smoke.mjs'
 import fsPromises from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import { claude, checkPolicy } from './providers.mjs'
@@ -59,7 +61,7 @@ test('worker entry, SQLite selection and CLI protocols', async (t) => {
     id: 'structured-agent-session-abc',
     entityId: 'abc',
     groupId: 'g',
-    worktreeId: 'w',
+    worktreeId: 'demo::/Project with spaces/main',
     contentType: 'agent-session',
     customLabel: null,
   }
@@ -70,7 +72,7 @@ test('worker entry, SQLite selection and CLI protocols', async (t) => {
   }))
     db.prepare('insert into profile_state_document_parts values(?,?,?)').run(
       'workspaceSession',
-      JSON.stringify([key, 'w']),
+      JSON.stringify([key, 'demo::/Project with spaces/main']),
       JSON.stringify(val),
     )
   db.close()
@@ -80,7 +82,10 @@ test('worker entry, SQLite selection and CLI protocols', async (t) => {
   )
   const record = {
     accountHome: { path: join(homedir(), '.codex') },
-    location: { workspaceId: 'w', executionHostId: 'local' },
+    location: {
+      workspaceId: 'demo::/Project with spaces/main',
+      executionHostId: 'local',
+    },
     provider: 'codex',
   }
   function update(fields) {
@@ -95,7 +100,7 @@ test('worker entry, SQLite selection and CLI protocols', async (t) => {
     kind: 'chat',
     agent: 'codex',
     orcaSessionId: 'abc',
-    worktreeId: 'w',
+    worktreeId: 'demo::/Project with spaces/main',
     paneKey,
     title: 'Old',
   }
@@ -110,10 +115,13 @@ test('worker entry, SQLite selection and CLI protocols', async (t) => {
     'orca',
     `#!/usr/bin/env node
 const fs=require('fs'),read=n=>JSON.parse(fs.readFileSync(__dirname+'/'+n)),a=process.argv.slice(2)
+if(fs.existsSync(__dirname+'/unavailable')){
+ console.log(JSON.stringify({ok:false,error:{code:'runtime_unavailable',message:'private fixture path'}}));process.exit(1)
+}
 const row=read('row')
 if(a[1]==='read')fs.writeFileSync(__dirname+'/did-read','1')
-if(a[0]!=='worktree'&&a[3]!=='orca_session_id:abc')process.exit(1)
-const result={show:a[0]==='worktree'?{worktree:{id:'w',identity:{key:'k'}}}:{...row,places:[row]},read:{...row,source:'chat',entries:read('entries')},rename:{applied:true,name:a[5]}}[a[1]]
+if(a[0]==='worktree'||a.at(-3)!=='--environment'||a.at(-2)!=='local'||a[3]!=='orca_session_id:abc')process.exit(1)
+const result={show:{...row,places:[row]},read:{...row,source:'chat',entries:read('entries')},rename:{applied:true,name:a[5]}}[a[1]]
 if(a[1]==='rename')fs.writeFileSync(__dirname+'/rename',JSON.stringify(a))
 console.log(JSON.stringify({result}))`,
   )
@@ -171,6 +179,18 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     host: {
       call: async (m, p) => {
         if (m === 'notifications.show') return notes.push(p.body)
+        if (m === 'workspace.list')
+          return {
+            workspaces: [
+              {
+                id: 'identity:k',
+                kind: 'worktree',
+                projectId: 'demo',
+                path: '/Project with spaces/main',
+                hostId: 'local',
+              },
+            ],
+          }
         if (m === 'workspace.readContext')
           return focused ? { workspaceId: 'identity:k' } : null
         if (m === 'settings.get') return { settings: config }
@@ -180,23 +200,45 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   })
   const auto = () =>
     events['agent.status.changed']({
-      workspaceId: 'w',
+      workspaceId: 'demo::/Project with spaces/main',
       workspaceListId: 'identity:k',
       paneKey,
       state: 'done',
     })
+  if (process.env.ORCA_TEST_CLI) {
+    decide = () => false
+    await desktopSmoke(root, row, () => commands[shortcut.command]())
+    assert.equal(prompts, 1)
+    prompts = 0
+    decide = () => true
+  }
   write('mode', 'ok')
   for (const provider of ['claude', 'antigravity', 'grok', 'cursor']) {
     update({ provider })
     await commands.regenerate()
-    assert.match(notes.pop(), /No messages sent/)
+    assert.match(notes.at(-1), /No messages sent/)
     await auto()
     assert.equal(existsSync(join(root, '4')), false)
   }
+  update({})
+  write('unavailable', '1')
+  const noteCount = notes.length
+  await commands[shortcut.command]()
+  await commands[shortcut.command]()
+  assert.equal(notes.length, noteCount + 1)
+  assert.match(notes.at(-1), /local runtime unavailable/)
+  assert.doesNotMatch(notes.at(-1), /private fixture/)
+  assert.equal(existsSync(join(root, 'did-read')), false)
+  rmSync(join(root, 'unavailable'))
   update({ conversationNameSource: 'user' })
   await auto()
   assert.equal(existsSync(join(root, '5')), false)
-  update({ location: { workspaceId: 'w', executionHostId: 'remote' } })
+  update({
+    location: {
+      workspaceId: 'demo::/Project with spaces/main',
+      executionHostId: 'remote',
+    },
+  })
   await commands.regenerate()
   assert.match(notes.pop(), /local/)
   update({})
@@ -236,7 +278,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   save('row', row)
   write('mode', 'ok')
   await Promise.all([commands.regenerate(), commands.regenerate()])
-  assert.ok(notes.some((x) => x.includes('already running')))
+  assert.ok(!notes.some((x) => x.includes('already running')))
   assert.deepEqual(read('rename'), [
     'chat',
     'rename',
@@ -244,6 +286,8 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     'orca_session_id:abc',
     '--name',
     'Fix retry delay',
+    '--environment',
+    'local',
     '--json',
   ])
   const start = read('5').params
@@ -433,4 +477,70 @@ else{
   write('mode', 'hang')
   await assert.rejects(generate([], {}, process.env, 100), /timed out/)
   await assert.rejects(generate([], {}, { PATH: profile }), /unavailable/)
+})
+
+test('macOS launcher follows the running app and keeps private errors out of notifications', () => {
+  const base = '/Applications/Orca Beta.app/Contents'
+  for (const runtime of [
+    { execPath: base + '/MacOS/Orca' },
+    { resourcesPath: base + '/Resources' },
+    { env: { ORCA_APP_RESOURCES_PATH: base + '/Resources' } },
+    { execPath: base + '/Helpers/Orca Agents.app/Contents/MacOS/Orca Agents' },
+  ]) {
+    assert.equal(
+      launcher({ platform: 'darwin', env: {}, ...runtime }),
+      base + '/Resources/bin/orca',
+    )
+  }
+  assert.equal(
+    launcher({ platform: 'darwin', env: {}, execPath: '/usr/bin/node' }),
+    'orca',
+  )
+  for (const [err, expected] of [
+    [{ code: 'ENOENT' }, /CLI unavailable/],
+    [{ killed: true }, /timed out/],
+    [
+      {
+        stdout: JSON.stringify({
+          error: { code: 'runtime_unavailable', message: 'private' },
+        }),
+      },
+      /local runtime/,
+    ],
+  ]) {
+    const message = diagnostic('agent show', {
+      ...err,
+      stderr: 'private',
+      message: 'private',
+    })
+    assert.match(message, expected)
+    assert.doesNotMatch(message, /private/)
+  }
+})
+
+test('workspace lookup requires one exact local identity and preserves paths', async () => {
+  const row = {
+    id: 'identity:k',
+    projectId: 'demo',
+    kind: 'folder',
+    hostId: null,
+    path: '/existing project/no git',
+  }
+  const lookup = (workspaces, id = row.id) =>
+    workspaceKey({ host: { call: async () => ({ workspaces }) } }, id)
+  assert.equal(await lookup([row]), 'demo::/existing project/no git')
+  assert.equal(await lookup([], 'folder:other'), 'folder:other')
+  assert.equal(
+    await lookup([], 'demo::/existing project'),
+    'demo::/existing project',
+  )
+  for (const bad of [
+    [],
+    [row, row],
+    [{ ...row, hostId: 'remote' }],
+    [{ ...row, id: 'identity:other' }],
+    [{ ...row, projectId: null }],
+  ]) {
+    await assert.rejects(lookup(bad))
+  }
 })

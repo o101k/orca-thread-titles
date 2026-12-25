@@ -8,13 +8,21 @@ Orca’s [worker API](https://github.com/stablyai/orca/blob/ca1241115e9bdd3b9109
 
 ## Install and update
 
-Use current Orca Desktop on macOS or Linux with its matching CLI, Node SQLite support and `orca chat rename`. Direct Git installation is supported. For the preview run
+Use current Orca Desktop on macOS or Linux. The manifest floor is 1.4.248. The build must also provide Node SQLite, host API 1.3 or newer, and matching CLI commands `agent show`, `agent read` and `chat rename`. For this preview run
 
 ```sh
-orca plugin install https://github.com/o101k/orca-thread-titles.git --ref feature/provider-titles
+orca plugin install https://github.com/o101k/orca-thread-titles.git --ref fix/desktop-focus
 ```
 
 Review the trusted-worker grant and repeat with the fingerprint Orca prints. Run `orca plugin update o101k.thread-titles` for the installed ref or `orca plugin uninstall o101k.thread-titles` to remove it. After merge use `--ref master` for ongoing updates. A release tag pins a version when available. The manifest uses semantic versions. Recheck provider compatibility before approving an update.
+
+Updating follows the original Git ref. If you installed a previous preview, record your settings, uninstall that copy and install the desired ref. Check `orca plugin list` for **0.2.1** and ensure only one copy is enabled. A stale version can still report “Orca worktree show failed.”
+
+### Shortcut troubleshooting
+
+Open a local native chat, wait for the tab selection to save and press the shortcut. Cancel in Thread Titles to check selection without sending content. If the CLI or runtime is unavailable, restart the desktop app and check `orca --version` and `orca agent show --help` inside Orca. Avoid sharing runtime metadata, raw command output or account details.
+
+The [worker](https://github.com/stablyai/orca/blob/5d961cca2ef953c8648db6b8c0e4aaad11491214/src/main/plugins/workers/parent-process/plugin-worker-env.ts) supplies the profile through `ORCA_USER_DATA_PATH`. On macOS the plugin prefers the running app’s [bundled launcher](https://github.com/stablyai/orca/blob/5d961cca2ef953c8648db6b8c0e4aaad11491214/resources/darwin/bin/orca), which selects the runtime and sets Electron Node mode when needed. The plugin explicitly targets the local host. Opaque workspace identities are matched to exactly one [workspace.list row](https://github.com/stablyai/orca/blob/5d961cca2ef953c8648db6b8c0e4aaad11491214/src/main/plugins/workers/host-api/plugin-host-workspace-list.ts#L201). The project ID and unmodified path identify the saved tab group. Standalone folders keep their folder ID. No branch, current-directory or most-recent-chat guesses.
 
 For local development clone the same branch, run `orca plugin validate .`, then `orca plugin dev load .`. After pulling updates run `orca plugin dev reload .`. Remove the development copy with `orca plugin dev unload .` before installing from Git. Existing titles remain. No build step is required. Grok’s optional SDK lives outside the plugin.
 
@@ -75,3 +83,5 @@ The trusted Node worker runs with OS user privileges. SDK grants cover workspace
 Run `node --test test.mjs` on Node 24. Tests use synthetic chats, mock providers and simulated administrator verification. Signed-out CLI probes and SDK loading do not establish live authentication, sandbox compatibility or plan eligibility. Test with a disposable non-sensitive chat before using work data.
 
 Adapted under [T3’s MIT license](T3-LICENSE) from [Claude generation](https://github.com/pingdotgg/t3code/blob/f35022f4300a7f2c57d0e38b624279c9142f3397/apps/server/src/textGeneration/ClaudeTextGeneration.ts#L338) and [Grok Build generation](https://github.com/pingdotgg/t3code/blob/f35022f4300a7f2c57d0e38b624279c9142f3397/packages/provider-cursor/src/server/textGeneration.ts#L52). See also [T3 naming prompts](https://github.com/pingdotgg/t3code/blob/f35022f4300a7f2c57d0e38b624279c9142f3397/packages/provider-core/src/server/textGenerationPrompts.ts), [Codex adapter](https://github.com/pingdotgg/t3code/blob/f35022f4300a7f2c57d0e38b624279c9142f3397/apps/server/src/textGeneration/CodexTextGeneration.ts), [AI Tab Rename](https://github.com/apple-ouyang/orca-ai-tab-rename) for saved-focus lookup, and [project license](LICENSE).
+
+For an optional Linux integration test, set `ORCA_TEST_CLI` to an absolute path to a trusted source-built Orca CLI JavaScript entry point and `ORCA_TEST_LAUNCHER` to the matching `resources/darwin/bin/orca`, then run `node --test test.mjs`. The fixture uses a temporary profile and Unix socket with Node substituting for Electron.
