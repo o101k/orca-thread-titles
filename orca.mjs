@@ -164,7 +164,7 @@ async function runCli(timeout, ...args) {
     const { stdout } = await promisify(execFile)(
       launcher(),
       [...args, '--environment', 'local', '--json'],
-      { cwd: tmpdir(), env, timeout, maxBuffer: 4000000 },
+      { cwd: tmpdir(), env, timeout, maxBuffer: 8000000 },
     )
     const reply = JSON.parse(stdout)
     if (reply.ok === false || !reply.result)
@@ -434,7 +434,7 @@ export async function snapshot(orca, withMessages = true, expected) {
     title: row.title,
   }
   if (!withMessages) return state
-  const read = await cli('agent', 'read', '--id', address, '--limit', '40')
+  const read = await cli('agent', 'read', '--id', address, '--limit', '400')
   if (!matches(read) || read.source !== 'chat' || !Array.isArray(read.entries))
     throw Error('Unexpected conversation.')
   const entries = read.entries.filter(
@@ -444,13 +444,15 @@ export async function snapshot(orca, withMessages = true, expected) {
       typeof e.text === 'string' &&
       e.text.trim(),
   )
-  const messages = entries
-    .slice(-12)
-    .map(({ role, text }) => ({ role, text: text.trim().slice(-900) }))
+  const messages = entries.map(({ role, text }) => ({
+    role,
+    text: text.trim(),
+  }))
   if (!messages.length) throw Error('No recent conversation text.')
   return {
     ...state,
     messages,
+    truncatedEarlier: Boolean(read.limited),
     initial:
       !read.limited && entries.filter((e) => e.role === 'user').length === 1,
   }

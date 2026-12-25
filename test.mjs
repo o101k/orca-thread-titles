@@ -23,11 +23,19 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import activate, { settings } from './index.mjs'
-import { parseTitle, generate } from './codex.mjs'
+import { parseTitle, parseTitleResponse, generate } from './codex.mjs'
+import {
+  limitTitleMessage,
+  formatThreadTitleContext,
+  buildThreadTitlePrompt,
+  EARLIER_CONTENT_TRUNCATION_MARKER,
+} from './prompt.mjs'
 
 test('rejects malformed and hostile output and unwraps fenced JSON', () => {
   for (const title of [
     '',
+    'title',
+    'Title',
     '<script>',
     'Line\nbreak',
     '\u202eabc',
@@ -41,6 +49,79 @@ test('rejects malformed and hostile output and unwraps fenced JSON', () => {
     parseTitle('```json\n{"title":"Fix retry delay"}\n```'),
     'Fix retry delay',
   )
+  assert.deepEqual(
+    parseTitleResponse('{"title":"","needsRefinement":false,"declined":true}'),
+    { declined: true, title: '' },
+  )
+})
+
+test('formatThreadTitleContext preserves first user message, splits user budget, and avoids lone surrogates', () => {
+  // Head+tail truncation preserves start and end and never splits surrogate pairs
+  const emojiText = 'A'.repeat(10) + '🚀'.repeat(20) + 'Z'.repeat(10)
+  const limited = limitTitleMessage(emojiText, 40)
+  assert.match(limited, /^A+\n\[Content truncated\]\n.*Z+$/)
+  assert.equal(limited.isWellFormed(), true)
+
+  // Long conversation (>12 messages) always retains the opening user message and later user turns
+  const longMessages = [
+    { role: 'user', text: 'Overhaul QR sharing across desktop and mobile' },
+    { role: 'assistant', text: 'Here is a plan for QR sharing.' },
+  ]
+  for (let i = 1; i <= 15; i++) {
+    longMessages.push({
+      role: 'user',
+      text: `Follow-up step ${i}: check CI status and lint`,
+    })
+    longMessages.push({
+      role: 'assistant',
+      text: `Completed step ${i}: ` + 'x'.repeat(600),
+    })
+  }
+  const formatted = formatThreadTitleContext(longMessages)
+  assert.ok(formatted.startsWith(EARLIER_CONTENT_TRUNCATION_MARKER))
+  assert.match(formatted, /USER:\nOverhaul QR sharing across desktop and mobile/)
+  assert.match(formatted, /USER:\nFollow-up step 15: check CI status and lint/)
+  assert.ok(formatted.length <= 8000)
+
+  // Propagates truncatedEarlier marker from Orca read.limited
+  const shortTruncated = formatThreadTitleContext(
+    [{ role: 'user', text: 'Check logs' }],
+    { truncatedEarlier: true },
+  )
+  assert.equal(
+    shortTruncated,
+    `${EARLIER_CONTENT_TRUNCATION_MARKER}USER:\nCheck logs`,
+  )
+
+  // buildThreadTitlePrompt uses T3 Code regenerate prompt with previousTitle
+  const built = buildThreadTitlePrompt({
+    messages: [
+      { role: 'user', text: 'Review subagent monitoring risks' },
+      { role: 'assistant', text: 'Found a Codex roster bug.' },
+    ],
+    previousTitle: 'Old title',
+  })
+  assert.match(built.instructions, /The previous title was "Old title"\./)
+  assert.match(built.instructions, /Read all USER messages first, from first to last/)
+  assert.doesNotMatch(built.instructions, /Prefer recent goals|naming the latest task/i)
+  assert.match(built.input, /^Thread contents:\nUSER:\nReview subagent monitoring risks/)
+  assert.deepEqual(built.outputSchema.required, [
+    'title',
+    'needsRefinement',
+    'declined',
+  ])
+
+  // Initial prompt when no previousTitle and initial=true
+  const initialBuilt = buildThreadTitlePrompt({
+    messages: [{ role: 'user', text: 'Fix login redirect loop' }],
+    initial: true,
+  })
+  assert.match(initialBuilt.instructions, /silently reduce the request to:/)
+  assert.match(initialBuilt.input, /^User message:\nFix login redirect loop$/)
+  assert.deepEqual(initialBuilt.outputSchema.required, [
+    'title',
+    'needsRefinement',
+  ])
 })
 
 test('resolveProvider picks explicit provider or enabled Orca provider', () => {
@@ -405,9 +486,15 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.deepEqual(start.environments, [])
   assert.equal(start.sandbox, 'read-only')
   assert.equal(start.model, 'test-model')
+  assert.match(start.baseInstructions, /The previous title was "Old"\./)
+  assert.match(
+    start.baseInstructions,
+    /Read all USER messages first, from first to last/,
+  )
   const prompt = read('5').params.input[0].text
-  assert.match(prompt, /Fix retry delay/)
-  assert.match(prompt, /Discuss timeout/)
+  assert.match(prompt, /^Thread contents:\nUSER:\nColor theme/)
+  assert.match(prompt, /USER:\nFix retry delay/)
+  assert.match(prompt, /ASSISTANT:\nDiscuss timeout/)
   assert.doesNotMatch(prompt, /PRIVATE TOOL/)
 
   // Undo restores previous title

@@ -141,10 +141,13 @@ export default function activate(orca) {
           providers,
         )
         await current()
-        title = await nameChat(before, config, namingProvider)
+        const generated = await nameChat(before, config, namingProvider)
+        if (generated.declined)
+          throw Error('The model declined to write a title for this thread.')
+        title = generated.title
       }
       await current()
-      if (title === before.title) {
+      if (title === before.title || title === 'New thread') {
         const message = 'Title already matches.'
         await notify(message)
         return { ok: true, message }
@@ -219,6 +222,7 @@ function pickTarget({
   paneKey,
   title,
   messages,
+  truncatedEarlier,
   initial,
   ...target
 }) {
