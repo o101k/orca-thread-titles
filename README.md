@@ -4,6 +4,12 @@ Regenerate short titles for your local Orca chats using the **provider and model
 
 With any local chat focused, run **Regenerate title** from the command palette, press **⌘⌃⇧R** (macOS) / **Super+Ctrl+Shift+R** (Linux), or click **Regenerate title** in the **Thread Titles** right-sidebar panel. **Undo thread title** restores the previous title for the last rename.
 
+## Rename history
+
+Open **Thread Titles → Rename history** in the sidebar to see the previous title, new title, and local time for each change, newest first. The plugin keeps the latest 50 successful renames and undos across workspaces in the active Orca profile. It starts recording when you install this version. Manual edits outside the plugin do not appear.
+
+History survives restarts in `thread-titles-history.db` in the local Orca profile directory. It contains titles, timestamps, and action types only. Undo still applies only to the last unchanged rename in the current plugin session.
+
 ## Setup
 
 Open the **Thread Titles** panel in Orca's right sidebar and pick:

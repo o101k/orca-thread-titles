@@ -6,6 +6,7 @@ import {
   installedProviders,
   providerModels,
 } from './orca.mjs'
+import { listHistory, recordRename } from './history.mjs'
 import { nameChat, resolveProvider } from './providers.mjs'
 import { isDeepStrictEqual as equal } from 'node:util'
 
@@ -61,6 +62,7 @@ export default function activate(orca) {
     }
   }
 
+  orca.panels.handle('history.list', () => listHistory())
   orca.panels.handle('config.get', () => panelState())
 
   orca.panels.handle('config.set', async (patch) => {
@@ -174,15 +176,21 @@ export default function activate(orca) {
               title,
             }
           : undefined
+      let warning = ''
+      try {
+        recordRename(before, action, title)
+      } catch {
+        warning = ' Could not save rename history.'
+      }
       const message = undo
         ? 'Previous title restored.'
         : 'Chat renamed to “' +
           title +
           '”.' +
           (last ? ' Run Undo thread title to restore.' : '')
-      await notify(message)
+      await notify(message + warning)
       orca.panels.post('state.changed', { canUndo: Boolean(last) })
-      return { ok: true, message, title }
+      return { ok: true, message: message + warning, title }
     } catch (e) {
       // Shortcut repeats can arrive just after a fast failure.
       if (lastError !== e.message || Date.now() - lastErrorAt > 3000) {

@@ -78,7 +78,7 @@ export function environment() {
   if (!env.LOGNAME && env.USER) env.LOGNAME = env.USER
   return env
 }
-const dataDir = () =>
+export const dataDir = () =>
   process.env.ORCA_USER_DATA_PATH ||
   join(
     homedir(),
@@ -325,15 +325,20 @@ function query(path, fn) {
     db.close()
   }
 }
+export function activeProfile() {
+  const { activeProfileId: profile } = JSON.parse(
+    readFileSync(join(dataDir(), 'orca-profile-index.json'), 'utf8'),
+  )
+  if (typeof profile !== 'string' || !/^[\w-]+$/.test(profile)) throw Error()
+  return profile
+}
+
 // SDK exposes only the workspace. Use persisted group focus, never recency.
 export function selected(workspace) {
   let provider
   try {
     const root = dataDir()
-    const profile = JSON.parse(
-      readFileSync(join(root, 'orca-profile-index.json'), 'utf8'),
-    ).activeProfileId
-    if (!/^[\w-]+$/.test(profile) || !profile) throw Error()
+    const profile = activeProfile()
     const tab = query(
       join(root, 'profiles', profile, 'profile-state.db'),
       (db) => {

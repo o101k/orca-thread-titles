@@ -22,6 +22,7 @@ import {
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
+import { recordRename } from './history.mjs'
 import activate, { settings } from './index.mjs'
 import { parseTitle, parseTitleResponse, generate } from './codex.mjs'
 import {
@@ -475,6 +476,8 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.equal(existsSync(join(root, 'rename')), false)
   save('row', row)
 
+  assert.deepEqual(await handlers['history.list'](), [])
+
   // Successful Codex rename (overlapping call ignored cleanly)
   write('mode', 'ok')
   await Promise.all([commands.regenerate(), commands.regenerate()])
@@ -512,8 +515,31 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     conversationName: 'Fix retry delay',
     conversationNameSource: 'user',
   })
+  await commands.regenerate() // Same title, no change
   await commands.undo()
   assert.equal(read('rename')[5], 'Old')
+  const history = await handlers['history.list']()
+  assert.deepEqual(
+    history.map(({ changedAt, ...entry }) => {
+      assert.ok(Number.isInteger(changedAt))
+      return entry
+    }),
+    [
+      { action: 'undo', previous: 'Fix retry delay', title: 'Old' },
+      { action: 'regenerate', previous: 'Old', title: 'Fix retry delay' },
+    ],
+  )
+  mkdirSync(join(root, 'profiles', 'other'))
+  save('orca-profile-index.json', { activeProfileId: 'other' })
+  assert.deepEqual(await handlers['history.list'](), [])
+  for (let i = 0; i < 51; i++)
+    recordRename({ profile: 'other', title: 'Old' }, 'regenerate', String(i))
+  const other = await handlers['history.list']()
+  assert.equal(other.length, 50)
+  assert.equal(other[0].title, '50')
+  assert.equal(other.at(-1).title, '1')
+  save('orca-profile-index.json', { activeProfileId: 'local-default' })
+  assert.deepEqual(await handlers['history.list'](), history)
   update({})
   save('row', row)
 
@@ -572,6 +598,14 @@ console.log(JSON.stringify({title:'Grok retry task'}))`,
   assert.equal(grokArgs[grokArgs.indexOf('--model') + 1], 'grok-live-model')
   assert.equal(grokArgs[grokArgs.indexOf('--output-format') + 1], 'plain')
   assert.equal(storage, 'local')
+
+  // History storage failures must not turn a confirmed rename into a failure.
+  const historyPath = join(profile, 'thread-titles-history.db')
+  rmSync(historyPath)
+  mkdirSync(historyPath)
+  const withoutHistory = await handlers['action.regenerate']()
+  assert.equal(withoutHistory.ok, true)
+  assert.match(withoutHistory.message, /Could not save rename history/)
 
   // Surface actual CLI stderr reason instead of generic error
   write(

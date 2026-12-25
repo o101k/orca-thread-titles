@@ -93,6 +93,27 @@
       margin: 10px 0 0;
       overflow-wrap: anywhere;
     }
+    section {
+      margin-top: 20px;
+    }
+    #history {
+      list-style: none;
+      padding: 0;
+      margin: 6px 0;
+      overflow-wrap: anywhere;
+    }
+    #history li {
+      border-top: 1px solid var(--orca-border);
+      padding: 10px 0;
+    }
+    #history small,
+    #history span {
+      display: block;
+      color: var(--orca-muted-foreground);
+    }
+    #history small {
+      margin-bottom: 4px;
+    }
   </style>
   <header>
     <h2>Thread Titles</h2>
@@ -119,6 +140,12 @@
   <p id="status">Loading enabled providers from Orca…</p>
   <p class="hint">Shortcut: ⌘⌃⇧R (macOS) or Super+Ctrl+Shift+R (Linux)</p>
 
+  <section aria-labelledby="history-heading">
+    <h2 id="history-heading">Rename history</h2>
+    <p id="history-status" class="hint">Loading history…</p>
+    <ol id="history"></ol>
+  </section>
+
   <script>
     const bridge = window.orca.plugin
     const providerSelect = document.querySelector('#provider')
@@ -132,6 +159,38 @@
     let loadTicket = 0
     let modelTicket = 0
     let busyAction = false
+
+    let historyTicket = 0
+    async function loadHistory() {
+      const ticket = ++historyTicket
+      const list = document.querySelector('#history')
+      const status = document.querySelector('#history-status')
+      try {
+        const entries = await bridge.request('history.list', {})
+        if (ticket !== historyTicket) return
+        list.replaceChildren()
+        status.hidden = entries.length > 0
+        status.textContent = 'No title changes in this profile yet.'
+        for (const entry of entries) {
+          const item = document.createElement('li')
+          const meta = document.createElement('small')
+          meta.textContent =
+            (entry.action === 'undo' ? 'Undo' : 'Rename') +
+            ' · ' + new Date(entry.changedAt).toLocaleString()
+          const previous = document.createElement('span')
+          previous.textContent = entry.previous || 'Untitled'
+          const title = document.createElement('strong')
+          title.textContent = '→ ' + entry.title
+          item.append(meta, previous, title)
+          list.append(item)
+        }
+      } catch {
+        if (ticket !== historyTicket) return
+        list.replaceChildren()
+        status.hidden = false
+        status.textContent = 'Could not load rename history.'
+      }
+    }
 
     function setStatus(text) {
       statusLine.textContent = text
@@ -222,6 +281,7 @@
     }
 
     async function load(statusText) {
+      loadHistory()
       const ticket = ++loadTicket
       setStatus(statusText || 'Loading enabled providers from Orca…')
       try {
@@ -287,6 +347,7 @@
     undoBtn.onclick = () => runAction('action.undo', 'Restoring previous title…')
 
     bridge.on('state.changed', (payload) => {
+      loadHistory()
       if (state && typeof payload?.canUndo === 'boolean') {
         state.canUndo = payload.canUndo
         syncControls()
