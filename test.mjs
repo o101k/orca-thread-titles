@@ -5,6 +5,7 @@ import {
   installedProviders,
   providerModels,
   providerAccountEnv,
+  environment,
 } from './orca.mjs'
 import { desktopSmoke } from './desktop-smoke.mjs'
 import { claude, resolveProvider } from './providers.mjs'
@@ -247,10 +248,30 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     { id: 'grok-live-model', label: 'Grok Live', isDefault: true },
   ])
 
-  // Resolves Orca's managed Claude account dir automatically
+  // Resolves Orca's managed Claude account dir, but never sets CLAUDE_CONFIG_DIR for default ~/.claude
   assert.deepEqual(providerAccountEnv('claude'), {
     CLAUDE_CONFIG_DIR: managedClaudeDir,
   })
+  const defaultClaudeDir = join(root, '.claude')
+  mkdirSync(defaultClaudeDir, { recursive: true })
+  const savedHome = process.env.HOME
+  process.env.HOME = root
+  process.env.ELECTRON_RUN_AS_NODE = '1'
+  try {
+    assert.deepEqual(
+      providerAccountEnv('claude', {
+        variable: 'CLAUDE_CONFIG_DIR',
+        path: defaultClaudeDir,
+      }),
+      {},
+    )
+    const childEnv = environment()
+    assert.ok(childEnv.USER)
+    assert.equal(childEnv.ELECTRON_RUN_AS_NODE, undefined)
+  } finally {
+    process.env.HOME = savedHome
+    delete process.env.ELECTRON_RUN_AS_NODE
+  }
 
   const commands = {},
     notes = [],
