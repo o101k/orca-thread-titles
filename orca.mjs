@@ -134,12 +134,17 @@ export function diagnostic(operation, failure) {
     ['agent_unknown', 'agent_unavailable', 'agent_no_transcript'].includes(code)
   )
     return prefix + 'chat unavailable. Reopen the local chat and retry.'
+  if (code === 'invalid_argument')
+    return (
+      prefix +
+      'invalid request arguments. Update the Thread Titles plugin and retry.'
+    )
   if (
     [
-      'invalid_argument',
       'unknown_command',
       'method_not_found',
       'not_supported',
+      'incompatible_runtime',
     ].includes(code)
   )
     return (
@@ -434,7 +439,8 @@ export async function snapshot(orca, withMessages = true, expected) {
     title: row.title,
   }
   if (!withMessages) return state
-  const read = await cli('agent', 'read', '--id', address, '--limit', '400')
+  // Orca CLI enforces AGENT_READ_MAX_LIMIT = 100 for `agent read --limit`.
+  const read = await cli('agent', 'read', '--id', address, '--limit', '100')
   if (!matches(read) || read.source !== 'chat' || !Array.isArray(read.entries))
     throw Error('Unexpected conversation.')
   const entries = read.entries.filter(
