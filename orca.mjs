@@ -93,7 +93,10 @@ export function diagnostic(operation, failure) {
   )
 }
 
-export async function cli(...args) {
+export const SUPPORTED_PROVIDERS = ['codex', 'claude', 'grok']
+const PROVIDER_LABELS = { codex: 'Codex', claude: 'Claude', grok: 'Grok' }
+
+async function runCli(timeout, ...args) {
   const env = environment()
   // Never inherit a paired-host selector, shell session or Electron/Bun mode.
   env.ORCA_USER_DATA_PATH = dataDir()
@@ -103,7 +106,7 @@ export async function cli(...args) {
     const { stdout } = await promisify(execFile)(
       launcher(),
       [...args, '--environment', 'local', '--json'],
-      { cwd: tmpdir(), env, timeout: 7000, maxBuffer: 4000000 },
+      { cwd: tmpdir(), env, timeout, maxBuffer: 4000000 },
     )
     const reply = JSON.parse(stdout)
     if (reply.ok === false || !reply.result)
@@ -111,6 +114,55 @@ export async function cli(...args) {
     return reply.result
   } catch (error) {
     throw Error(diagnostic(args.slice(0, 2).join(' '), error))
+  }
+}
+
+export function cli(...args) {
+  return runCli(7000, ...args)
+}
+
+export async function installedProviders() {
+  try {
+    const res = await runCli(7000, 'agent', 'installed')
+    const list = Array.isArray(res?.agents) ? res.agents : []
+    const providers = list
+      .filter((a) => SUPPORTED_PROVIDERS.includes(a?.id))
+      .map((a) => ({
+        id: a.id,
+        name: a.name || PROVIDER_LABELS[a.id] || a.id,
+        default: a.default === true,
+      }))
+    return { providers, detected: true }
+  } catch {
+    return {
+      providers: SUPPORTED_PROVIDERS.map((id) => ({
+        id,
+        name: PROVIDER_LABELS[id],
+        default: false,
+      })),
+      detected: false,
+    }
+  }
+}
+
+export async function providerModels(agent) {
+  if (!SUPPORTED_PROVIDERS.includes(agent)) return { models: [] }
+  try {
+    const res = await runCli(20000, 'agent', 'models', '--agent', agent)
+    const raw = Array.isArray(res?.models) ? res.models : []
+    const models = raw
+      .filter((m) => typeof m?.id === 'string' && m.id.trim())
+      .map((m) => ({
+        id: m.id.trim(),
+        label:
+          typeof m.label === 'string' && m.label.trim()
+            ? m.label.trim()
+            : m.id.trim(),
+        isDefault: m.isDefault === true,
+      }))
+    return { models }
+  } catch (error) {
+    return { models: [], error: error.message }
   }
 }
 
@@ -193,14 +245,8 @@ export function selected(workspace) {
           `
  SELECT json_extract(record_json,'$.conversationNameSource') source,
  json_extract(record_json,'$.conversationName') name,
- json_extract(record_json,'$.accountHome.path') home,
- json_extract(record_json,'$.launchedAccount.accountHome.path') launched,
- json_extract(record_json,'$.launchedAccount.route') route,
  json_extract(record_json,'$.location.workspaceId') workspace,
  json_extract(record_json,'$.location.executionHostId') host,
- json_extract(record_json,'$.accountHome.variable') variable,
- json_extract(record_json,'$.launchedAccount.accountId') accountId,
- json_array_length(record_json,'$.pastConversations') history,
  json_extract(record_json,'$.provider') provider
  FROM agent_session_records WHERE session_id=?`,
         )
@@ -208,19 +254,10 @@ export function selected(workspace) {
     )
     provider = record?.provider
     if (
-      record.host !== 'local' ||
+      record?.host !== 'local' ||
       record.workspace !== workspace ||
-      !['claude', 'codex', 'grok'].includes(provider) ||
-      record.home !== join(homedir(), '.' + provider) ||
-      record.history > 0 ||
-      (provider === 'claude' &&
-        (record.variable !== 'CLAUDE_CONFIG_DIR' ||
-          record.launched !== record.home ||
-          record.route !== 'system')) ||
-      (provider === 'grok' &&
-        (record.variable !== 'GROK_HOME' || record.accountId != null)) ||
-      (record.launched && record.launched !== record.home) ||
-      (record.route && record.route !== 'system')
+      typeof provider !== 'string' ||
+      !provider
     )
       throw Error()
     return {
@@ -235,21 +272,8 @@ export function selected(workspace) {
       name: record.name,
     }
   } catch {
-    // Refuse before agent read. Never reroute an unsupported chat to Codex.
-    if (provider === 'claude')
-      throw Error(
-        'Select a local Claude chat with a verified system login. No messages sent.',
-      )
-    if (provider === 'antigravity')
-      throw Error(
-        'Antigravity cannot confirm tool isolation. No messages sent.',
-      )
-    if (['grok', 'cursor', 'grok-build'].includes(provider))
-      throw Error(
-        'Select a local Grok Build chat with a verified system login. No messages sent.',
-      )
     throw Error(
-      'Select a local system-account chat and wait for Orca to save focus.',
+      'Select a local chat tab and wait a moment for Orca to save focus.',
     )
   }
 }

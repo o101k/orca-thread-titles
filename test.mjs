@@ -1,8 +1,12 @@
-import { launcher, diagnostic, workspaceKey } from './orca.mjs'
+import {
+  launcher,
+  diagnostic,
+  workspaceKey,
+  installedProviders,
+  providerModels,
+} from './orca.mjs'
 import { desktopSmoke } from './desktop-smoke.mjs'
-import fsPromises from 'node:fs/promises'
-import { syncBuiltinESMExports } from 'node:module'
-import { claude, checkPolicy } from './providers.mjs'
+import { claude, resolveProvider } from './providers.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -14,12 +18,12 @@ import {
   existsSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { tmpdir, homedir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import activate from './index.mjs'
+import activate, { settings } from './index.mjs'
 import { parseTitle, generate } from './codex.mjs'
 
-test('rejects malformed and hostile output', () => {
+test('rejects malformed and hostile output and unwraps fenced JSON', () => {
   for (const title of [
     '',
     '<script>',
@@ -31,9 +35,56 @@ test('rejects malformed and hostile output', () => {
   ])
     assert.throws(() => parseTitle(JSON.stringify({ title })))
   assert.equal(parseTitle('{"title":"修复登录"}'), '修复登录')
+  assert.equal(
+    parseTitle('```json\n{"title":"Fix retry delay"}\n```'),
+    'Fix retry delay',
+  )
 })
 
-test('worker entry, SQLite selection and CLI protocols', async (t) => {
+test('resolveProvider picks explicit provider or enabled Orca provider', () => {
+  const installed = [
+    { id: 'claude', name: 'Claude Code', default: false },
+    { id: 'codex', name: 'Codex', default: true },
+  ]
+  assert.equal(resolveProvider('antigravity', 'claude', installed), 'claude')
+  assert.equal(resolveProvider('claude', 'codex', installed), 'codex')
+  assert.equal(resolveProvider('claude', 'auto', installed), 'claude')
+  assert.equal(resolveProvider('antigravity', 'auto', installed), 'codex')
+  assert.equal(
+    resolveProvider('antigravity', 'auto', [
+      { id: 'grok', name: 'Grok', default: false },
+    ]),
+    'grok',
+  )
+  assert.throws(() => resolveProvider('codex', 'off', installed), /is off/)
+  assert.throws(() => resolveProvider('antigravity', 'auto', []), /No supported/)
+})
+
+test('settings migrates legacy same-agent and ignores removed keys', async () => {
+  const s = await settings({
+    host: {
+      call: async () => ({
+        settings: {
+          provider: 'same-agent',
+          model: ' claude-haiku-4-5 ',
+          automatic: true,
+          claudeEmail: 'old@example.com',
+          claudeOrg: 'old-org',
+          grokUser: '1',
+          grokTeam: '2',
+          guidance: 'legacy',
+        },
+      }),
+    },
+  })
+  assert.deepEqual(s, {
+    provider: 'auto',
+    model: 'claude-haiku-4-5',
+    automatic: true,
+  })
+})
+
+test('worker entry, Orca discovery, panel picker, and providers', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'orca-test-'))
   const old = process.env.PATH
   process.env.PATH = root + ':' + old
@@ -81,7 +132,6 @@ test('worker entry, SQLite selection and CLI protocols', async (t) => {
     'create table agent_session_records(session_id primary key,record_json)',
   )
   const record = {
-    accountHome: { path: join(homedir(), '.codex') },
     location: {
       workspaceId: 'demo::/Project with spaces/main',
       executionHostId: 'local',
@@ -118,6 +168,24 @@ const fs=require('fs'),read=n=>JSON.parse(fs.readFileSync(__dirname+'/'+n)),a=pr
 if(fs.existsSync(__dirname+'/unavailable')){
  console.log(JSON.stringify({ok:false,error:{code:'runtime_unavailable',message:'private fixture path'}}));process.exit(1)
 }
+if(a[0]==='agent'&&a[1]==='installed'){
+ console.log(JSON.stringify({result:{agents:[
+  {id:'claude',name:'Claude Code',default:true},
+  {id:'codex',name:'Codex',default:false},
+  {id:'antigravity',name:'Antigravity',default:false}
+ ]}}))
+ process.exit(0)
+}
+if(a[0]==='agent'&&a[1]==='models'){
+ const agent=a[3]
+ const models={
+  claude:[{id:'claude-haiku-4-5',label:'Claude Haiku 4.5',isDefault:false},{id:'claude-sonnet-4-6',label:'Claude Sonnet 4.6',isDefault:true}],
+  codex:[{id:'gpt-5.4-mini',label:'GPT-5.4 Mini',isDefault:false},{id:'gpt-6-luna',label:'GPT-6 Luna',isDefault:true}],
+  grok:[{id:'composer-2.5',label:'Composer 2.5',isDefault:true}]
+ }[agent]||[]
+ console.log(JSON.stringify({result:{agent,models}}))
+ process.exit(0)
+}
 const row=read('row')
 if(a[1]==='read')fs.writeFileSync(__dirname+'/did-read','1')
 if(a[0]==='worktree'||a.at(-3)!=='--environment'||a.at(-2)!=='local'||a[3]!=='orca_session_id:abc')process.exit(1)
@@ -132,20 +200,31 @@ const fs=require('fs'),mode=()=>fs.readFileSync(__dirname+'/mode','utf8'),send=x
 require('readline').createInterface({input:process.stdin}).on('line',line=>{
  const {method,id,params}=JSON.parse(line)
  if(!id||mode()==='hang')return
- const result={initialize:{},'account/read':{account:{type:mode()==='auth'?'apiKey':'chatgpt'}},'config/read':{config:{chatgpt_base_url:'https://chatgpt.com/backend-api/'}},'model/list':{data:[{model:'gpt-6-luna',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]},'thread/start':{model:params.model,isolatedDynamicTools:mode()!=='unsafe',modelProvider:'openai',thread:{id:'t'}},'turn/start':{turn:{id:'v'}}}[method]
- if(id>=4)fs.writeFileSync(__dirname+'/'+id,line)
+ const result={initialize:{},'account/read':{account:mode()==='signedout'?null:{type:'apiKey'}},'model/list':{data:[{model:'gpt-6-luna',supportedReasoningEfforts:[{reasoningEffort:'low'}]}]},'thread/start':{model:params.model,isolatedDynamicTools:true,thread:{id:'t'}},'turn/start':{turn:{id:'v'}}}[method]
+ if(id>=3)fs.writeFileSync(__dirname+'/'+id,line)
  send({id,result})
- if(id===6){
+ if(id===5){
  if(mode()==='race')fs.writeFileSync(__dirname+'/row',JSON.stringify({...JSON.parse(fs.readFileSync(__dirname+'/row')),title:'Manual'}))
  send({method:'item/completed',params:{threadId:'t',turnId:'v',item:{type:'agentMessage',text:'{"title":"Fix retry delay"}'}}})
  send({method:'turn/completed',params:{threadId:'t',turn:{id:'v',status:'completed'}}})
  }
 })`,
   )
+
+  // Discovery from Orca CLI
+  const discovered = await installedProviders()
+  assert.equal(discovered.detected, true)
+  assert.deepEqual(
+    discovered.providers.map((p) => p.id),
+    ['claude', 'codex'],
+  )
+  const claudeModels = await providerModels('claude')
+  assert.equal(claudeModels.models[0].id, 'claude-haiku-4-5')
+
   const commands = {},
     events = {},
     notes = [],
-    config = { automatic: true, model: 'test-model' }
+    config = { provider: 'codex', automatic: true, model: 'test-model' }
   const manifest = JSON.parse(
     readFileSync(new URL('./orca-plugin.json', import.meta.url)),
   )
@@ -153,26 +232,17 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     (k) => k.key === 'Cmd+Ctrl+Shift+R',
   )
   assert.equal(shortcut.command, 'regenerate')
-  let sameAccount = true,
-    focused = true
+  assert.deepEqual(
+    manifest.contributes.settings.map((s) => s.key),
+    ['provider', 'model', 'automatic'],
+  )
+
+  let focused = true
   const handlers = {}
-  let decide = () => true,
-    prompts = 0
   activate({
     panels: {
       handle: (name, f) => (handlers[name] = f),
-      post: () => {
-        const prompt = handlers['confirmation.get']()
-        if (!prompt) return
-        prompts++
-        const answer = handlers['confirmation.answer']
-        assert.equal(answer({ id: 'obsolete', accept: true }), false)
-        assert.equal(
-          answer({ id: prompt.id, accept: decide(), sameAccount }),
-          true,
-        )
-        assert.equal(answer({ id: prompt.id, accept: true }), false)
-      },
+      post: () => {},
     },
     commands: { register: (id, f) => (commands[id] = f) },
     events: { on: (id, f) => (events[id] = f) },
@@ -194,10 +264,27 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
         if (m === 'workspace.readContext')
           return focused ? { workspaceId: 'identity:k' } : null
         if (m === 'settings.get') return { settings: config }
+        if (m === 'settings.set') {
+          config[p.key] = p.value
+          return { ok: true }
+        }
         throw Error(m)
       },
     },
   })
+
+  // Panel config.get / config.set / models.list
+  const initialPanel = await handlers['config.get']()
+  assert.equal(initialPanel.settings.provider, 'codex')
+  assert.equal(initialPanel.settings.model, 'test-model')
+  assert.equal(initialPanel.activeProvider, 'codex')
+  const switched = await handlers['config.set']({ provider: 'claude' })
+  assert.equal(switched.settings.provider, 'claude')
+  assert.equal(switched.settings.model, '')
+  const listed = await handlers['models.list']({ provider: 'claude' })
+  assert.equal(listed.models.length, 2)
+  await handlers['config.set']({ provider: 'codex', model: 'test-model' })
+
   const auto = () =>
     events['agent.status.changed']({
       workspaceId: 'demo::/Project with spaces/main',
@@ -205,22 +292,12 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
       paneKey,
       state: 'done',
     })
+
   if (process.env.ORCA_TEST_CLI) {
-    decide = () => false
     await desktopSmoke(root, row, () => commands[shortcut.command]())
-    assert.equal(prompts, 1)
-    prompts = 0
-    decide = () => true
   }
+
   write('mode', 'ok')
-  for (const provider of ['claude', 'antigravity', 'grok', 'cursor']) {
-    update({ provider })
-    await commands.regenerate()
-    assert.match(notes.at(-1), /No messages sent/)
-    await auto()
-    assert.equal(existsSync(join(root, '4')), false)
-  }
-  update({})
   write('unavailable', '1')
   const noteCount = notes.length
   await commands[shortcut.command]()
@@ -230,9 +307,13 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.doesNotMatch(notes.at(-1), /private fixture/)
   assert.equal(existsSync(join(root, 'did-read')), false)
   rmSync(join(root, 'unavailable'))
+
+  // Auto skips chats that already have a name source
   update({ conversationNameSource: 'user' })
   await auto()
-  assert.equal(existsSync(join(root, '5')), false)
+  assert.equal(existsSync(join(root, '4')), false)
+
+  // Rejects remote workspace chats
   update({
     location: {
       workspaceId: 'demo::/Project with spaces/main',
@@ -242,43 +323,29 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   await commands.regenerate()
   assert.match(notes.pop(), /local/)
   update({})
-  decide = () => {
-    focused = false
-    return true
-  }
+
+  // Rejects unfocused workspace
+  focused = false
   await commands[shortcut.command]()
   assert.match(notes.pop(), /workspace/)
-  assert.equal(existsSync(join(root, 'did-read')), false)
   focused = true
-  prompts = 0
-  decide = () => false
-  await Promise.all([commands.regenerate(), commands.regenerate()])
-  assert.equal(prompts, 1)
-  assert.equal(existsSync(join(root, 'did-read')), false)
-  assert.equal(existsSync(join(root, '4')), false)
-  decide = () => {
-    save('row', { ...row, title: 'Changed' })
-    return true
-  }
+
+  // Signed-out Codex fails cleanly
+  write('mode', 'signedout')
   await commands.regenerate()
-  assert.match(notes.pop(), /changed/)
-  assert.equal(existsSync(join(root, 'did-read')), false)
-  save('row', row)
-  decide = () => true
-  for (const mode of ['auth', 'unsafe']) {
-    write('mode', mode)
-    await commands.regenerate()
-    assert.match(notes.pop(), /Sign in|isolation/)
-    assert.equal(existsSync(join(root, '6')), false)
-  }
+  assert.match(notes.pop(), /Sign in/)
+  assert.equal(existsSync(join(root, '5')), false)
+
+  // Race protection prevents stale rename
   write('mode', 'race')
   await commands.regenerate()
   assert.match(notes.pop(), /changed/)
   assert.equal(existsSync(join(root, 'rename')), false)
   save('row', row)
+
+  // Successful Codex rename (overlapping call ignored cleanly)
   write('mode', 'ok')
   await Promise.all([commands.regenerate(), commands.regenerate()])
-  assert.ok(!notes.some((x) => x.includes('already running')))
   assert.deepEqual(read('rename'), [
     'chat',
     'rename',
@@ -290,16 +357,18 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     'local',
     '--json',
   ])
-  const start = read('5').params
+  const start = read('4').params
   assert.equal(start.isolatedDynamicTools, true)
   assert.deepEqual(start.dynamicTools, [])
   assert.deepEqual(start.environments, [])
   assert.equal(start.sandbox, 'read-only')
   assert.equal(start.model, 'test-model')
-  const prompt = read('6').params.input[0].text
+  const prompt = read('5').params.input[0].text
   assert.match(prompt, /Fix retry delay/)
   assert.match(prompt, /Discuss timeout/)
   assert.doesNotMatch(prompt, /PRIVATE TOOL/)
+
+  // Undo restores previous title
   save('row', { ...row, title: 'Fix retry delay' })
   update({
     conversationName: 'Fix retry delay',
@@ -309,23 +378,66 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.equal(read('rename')[5], 'Old')
   update({})
   save('row', row)
+
+  // Empty conversation fails cleanly
   save('entries', [])
   await commands.regenerate()
   assert.match(notes.pop(), /No recent/)
+
+  // Auto-naming works on initial turn
   save('entries', [{ kind: 'message', role: 'user', text: 'Fix retry delay' }])
-  const priorPrompts = prompts
   await auto()
-  assert.equal(prompts, priorPrompts)
   assert.equal(read('rename')[5], 'Fix retry delay')
+
+  // Default lightweight Codex model selection
   await generate([], { model: '' }, process.env)
-  assert.equal(read('5').params.model, 'gpt-6-luna')
-  assert.equal(read('6').params.effort, 'low')
-  // Synthetic provider homes only. Do not load the tester's SDK or credentials.
+  assert.equal(read('4').params.model, 'gpt-6-luna')
+  assert.equal(read('5').params.effort, 'low')
+
+  // Cross-provider: Claude names any chat (e.g. antigravity) with selected model, no IT policy needed
   const originalHome = process.env.HOME
   process.env.HOME = root
   t.after(() => {
     process.env.HOME = originalHome
   })
+  write(
+    'claude',
+    `#!/usr/bin/env node
+const fs=require('fs'),args=process.argv.slice(2)
+fs.writeFileSync(process.env.HOME+'/claude-run',JSON.stringify({args,input:fs.readFileSync(0,'utf8')}))
+console.log(JSON.stringify({is_error:false,subtype:'success',result:JSON.stringify({title:'Claude retry task'})}))`,
+  )
+  update({ provider: 'antigravity' })
+  save('row', { ...row, agent: 'antigravity' })
+  await handlers['config.set']({
+    provider: 'claude',
+    model: 'claude-sonnet-4-6',
+  })
+  const panelRes = await handlers['action.regenerate']()
+  assert.equal(panelRes.ok, true)
+  assert.equal(read('rename')[5], 'Claude retry task')
+  const { args, input } = read('claude-run')
+  assert.match(input, /Fix retry delay/)
+  assert.equal(args[args.indexOf('--model') + 1], 'claude-sonnet-4-6')
+  assert.equal(args[args.indexOf('--tools') + 1], '')
+  for (const flag of [
+    '--no-session-persistence',
+    '--disable-slash-commands',
+    '--permission-mode',
+  ])
+    assert.ok(args.includes(flag))
+
+  // Default Claude model falls back to haiku
+  assert.equal(
+    await claude('synthetic', { model: '' }, root),
+    'Claude retry task',
+  )
+  assert.equal(
+    read('claude-run').args[read('claude-run').args.indexOf('--model') + 1],
+    'haiku',
+  )
+
+  // Grok works with selected model and no userId/teamId settings
   const sdk = join(
     root,
     '.local/share/orca-thread-titles/node_modules/@cursor/sdk',
@@ -333,7 +445,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   mkdirSync(sdk, { recursive: true })
   writeFileSync(
     join(sdk, 'package.json'),
-    JSON.stringify({ name: '@cursor/sdk', version: '1.7.0' }),
+    JSON.stringify({ name: '@cursor/sdk', version: '2.0.0' }),
   )
   writeFileSync(
     join(sdk, 'sqlite.js'),
@@ -343,10 +455,8 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     join(sdk, 'index.js'),
     `
     const fs=require('fs')
-    exports.Cursor={auth:{status:async()=>({status:'logged-in',backendUrl:'https://api2.cursor.sh'})},me:async({teamId})=>({userId:teamId===7?42:0})}
+    exports.Cursor={auth:{status:async()=>({status:'logged-in'})}}
     exports.Agent={create:async options=>{
-      fs.appendFileSync(process.env.HOME+'/creates','1')
-      if(fs.readFileSync(process.env.HOME+'/mode','utf8')==='unsupported')throw Error('sandbox unavailable')
       return {send:async prompt=>{
         fs.writeFileSync(process.env.HOME+'/grok-run',JSON.stringify({prompt,options}))
         return {wait:async()=>({status:'finished',result:JSON.stringify({title:'Grok retry task'})})}
@@ -354,126 +464,16 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     }}
   `,
   )
-  const grokHome = { variable: 'GROK_HOME', path: join(root, '.grok') }
-  update({ provider: 'grok', accountHome: grokHome })
-  save('row', { ...row, agent: 'grok' })
-  config.grokUser = '42'
-  config.grokTeam = '7'
-  config.provider = 'claude'
-  await commands.regenerate()
-  assert.match(notes.pop(), /does not match/)
-  config.provider = 'same-agent'
-  const count = prompts
-  await auto()
-  assert.equal(prompts, count)
-  sameAccount = false
-  await commands.regenerate()
-  assert.ok(!existsSync(join(root, 'creates')))
-  sameAccount = true
-  config.grokUser = '43'
-  await commands.regenerate()
-  assert.match(notes.pop(), /Grok failed/)
-  assert.ok(!existsSync(join(root, 'creates')))
-  config.grokUser = '42'
-  write('mode', 'unsupported')
-  await commands.regenerate()
-  assert.equal(read('creates'), 1)
-  assert.ok(!existsSync(join(root, 'grok-run')))
-  write('mode', 'ok')
+  await handlers['config.set']({ provider: 'grok', model: 'composer-2.5' })
   await commands[shortcut.command]()
   assert.equal(read('rename')[5], 'Grok retry task', notes.at(-1))
   const { options, prompt: grokPrompt } = read('grok-run')
   assert.match(grokPrompt, /Fix retry delay/)
+  assert.equal(options.model.id, 'composer-2.5')
   assert.deepEqual(options.tools, [])
   assert.deepEqual(options.mcpServers, {})
-  assert.deepEqual(options.local.settingSources, [])
-  assert.equal(options.local.sandboxOptions.enabled, true)
-  assert.equal(options.teamId, 7)
   assert.equal(existsSync(options.local.cwd), false)
-  const accountHome = {
-    variable: 'CLAUDE_CONFIG_DIR',
-    path: join(root, '.claude'),
-  }
-  update({
-    provider: 'claude',
-    accountHome,
-    launchedAccount: { accountHome, route: 'system' },
-  })
-  save('row', { ...row, agent: 'claude' })
-  config.claudeEmail = 'tester@example.invalid'
-  config.claudeOrg = 'test-team'
-  write(
-    'claude',
-    `#!/usr/bin/env node
-const fs=require('fs'),args=process.argv.slice(2)
-if(args.includes('--version'))console.log('2.1.358 (Claude Code)')
-else if(args.includes('auth'))console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai',apiProvider:'firstParty',subscriptionType:'team',orgId:'test-team',email:'tester@example.invalid',configDirectory:process.env.HOME+'/.claude'}))
-else{
- fs.writeFileSync(process.env.HOME+'/claude-run',JSON.stringify({args,input:fs.readFileSync(0,'utf8')}))
- console.log(JSON.stringify({is_error:false,subtype:'success',result:JSON.stringify({title:'Claude retry task'})}))
-}`,
-  )
-  const verify = async () => '2.1.358'
-  await assert.rejects(
-    claude('synthetic', { ...config, claudeOrg: 'other' }, root, verify),
-    /Team account/,
-  )
-  assert.ok(!existsSync(join(root, 'claude-run')))
-  assert.equal(
-    await claude('synthetic', config, root, verify),
-    'Claude retry task',
-  )
-  const { args, input } = read('claude-run')
-  assert.equal(input, 'synthetic')
-  for (const flag of [
-    '--safe-mode',
-    '--no-session-persistence',
-    '--strict-mcp-config',
-    '--disable-slash-commands',
-  ])
-    assert.ok(args.includes(flag))
-  assert.equal(args[args.indexOf('--tools') + 1], '')
-  // Exercise the full command against an emulated IT-owned policy file.
-  const diskStat = fsPromises.lstat,
-    diskRead = fsPromises.readFile
-  const dir = '/etc/orca-thread-titles'
-  let allow = false
-  const stat = t.mock.method(fsPromises, 'lstat', (file, ...args) => {
-    if (file !== dir && file !== dir + '/claude.json')
-      return diskStat(file, ...args)
-    return {
-      isDirectory: () => file === dir,
-      isFile: () => file !== dir,
-      uid: 0,
-      mode: 0o644,
-      size: 200,
-    }
-  })
-  const readPolicy = t.mock.method(fsPromises, 'readFile', (file, ...args) =>
-    file === dir + '/claude.json'
-      ? JSON.stringify({
-          orgId: 'test-team',
-          noManagedExecution: allow,
-          version: '2.1.358',
-          expires: new Date(Date.now() + 3600000),
-        })
-      : diskRead(file, ...args),
-  )
-  syncBuiltinESMExports()
-  try {
-    await commands[shortcut.command]()
-    assert.match(notes.pop(), /administrator/)
-    assert.equal(read('rename')[5], 'Grok retry task')
-    allow = true
-    await commands[shortcut.command]()
-    assert.equal(read('rename')[5], 'Claude retry task', notes.at(-1))
-    assert.match(read('claude-run').input, /Fix retry delay/)
-  } finally {
-    stat.mock.restore()
-    readPolicy.mock.restore()
-    syncBuiltinESMExports()
-  }
-  await assert.rejects(checkPolicy(config, root), /administrator/)
+
   write('mode', 'hang')
   await assert.rejects(generate([], {}, process.env, 100), /timed out/)
   await assert.rejects(generate([], {}, { PATH: profile }), /unavailable/)

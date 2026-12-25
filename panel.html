@@ -3,45 +3,67 @@
   <meta charset="utf-8" />
   <title>Thread Titles</title>
   <style>
+    * {
+      box-sizing: border-box;
+    }
     body {
-      font: 13px/1.5 system-ui;
+      font: 13px/1.45 system-ui, -apple-system, sans-serif;
       color: var(--orca-foreground);
       background: var(--orca-background);
-      padding: 10px;
+      margin: 0;
+      padding: 12px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
     }
     h2 {
-      font-size: 15px;
+      font-size: 14px;
+      font-weight: 600;
       margin: 0;
     }
-    p {
-      color: var(--orca-muted-foreground);
-      margin: 8px 0 16px;
+    .field {
+      margin-bottom: 12px;
     }
-    dialog {
-      width: min(340px, calc(100% - 54px));
-      border: 1px solid var(--orca-border);
-      border-radius: 12px;
-      background: var(--orca-popover);
-      color: var(--orca-popover-foreground);
-      box-shadow: 0 8px 32px #0003;
-      padding: 16px;
-    }
-    dialog::backdrop {
-      background: #0004;
-    }
-    #account {
-      overflow-wrap: anywhere;
-    }
-    strong {
+    label.label {
       display: block;
-      overflow-wrap: anywhere;
-      max-height: 5em;
-      overflow: auto;
-      margin-top: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--orca-muted-foreground);
+      margin-bottom: 4px;
     }
-    footer {
+    select {
+      width: 100%;
+      font: inherit;
+      color: var(--orca-foreground);
+      background: var(--orca-secondary);
+      border: 1px solid var(--orca-border);
+      border-radius: 7px;
+      padding: 6px 8px;
+    }
+    select:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    select:focus-visible,
+    button:focus-visible,
+    input:focus-visible {
+      outline: 2px solid var(--orca-primary);
+      outline-offset: 2px;
+    }
+    .toggle {
       display: flex;
-      justify-content: flex-end;
+      align-items: center;
+      gap: 8px;
+      margin: 12px 0 14px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .actions {
+      display: flex;
       gap: 8px;
       flex-wrap: wrap;
     }
@@ -50,129 +72,241 @@
       font-weight: 500;
       background: var(--orca-secondary);
       color: var(--orca-secondary-foreground);
-      padding: 5px 12px;
+      padding: 6px 11px;
       border: 1px solid var(--orca-border);
       border-radius: 7px;
       cursor: pointer;
+    }
+    button.ghost {
+      padding: 3px 8px;
+      font-size: 12px;
+    }
+    button.primary {
+      background: var(--orca-primary);
+      color: var(--orca-primary-foreground);
+      border-color: transparent;
+      flex: 1;
+    }
+    button:hover:not(:disabled) {
+      filter: brightness(1.08);
     }
     button:disabled {
       opacity: 0.5;
       cursor: not-allowed;
     }
-    footer {
-      margin-top: 12px;
-    }
-    button:hover {
-      filter: brightness(1.1);
-    }
-    button:focus-visible {
-      outline: 2px solid var(--orca-primary);
-      outline-offset: 2px;
-    }
-    #accept {
-      background: var(--orca-primary);
-      color: var(--orca-primary-foreground);
+    .hint,
+    #status {
+      font-size: 12px;
+      color: var(--orca-muted-foreground);
+      margin: 10px 0 0;
+      overflow-wrap: anywhere;
     }
   </style>
-  <h2>Thread Titles</h2>
-  <p id="status">
-    Run “Regenerate title” from the command palette to review a title change
-    here.
-  </p>
-  <dialog aria-labelledby="question" aria-describedby="chat details">
-    <h2 id="question">Regenerate title?</h2>
-    <strong id="chat" dir="auto"></strong>
-    <p id="details">
-      Send recent messages to <b id="account"></b> and replace this chat’s
-      title, including any custom name.
-    </p>
-    <label hidden id="verify"
-      ><input type="checkbox" id="same" /> I verified this chat uses the same
-      account and organization.</label
-    >
-    <footer>
-      <button autofocus id="cancel">Cancel</button
-      ><button id="accept">Regenerate</button>
-    </footer>
-  </dialog>
+  <header>
+    <h2>Thread Titles</h2>
+    <button type="button" class="ghost" id="refresh" title="Refresh enabled providers and models from Orca">
+      Refresh
+    </button>
+  </header>
+
+  <div class="field">
+    <label class="label" for="provider">Provider</label>
+    <select id="provider"></select>
+  </div>
+
+  <div class="field">
+    <label class="label" for="model">Model</label>
+    <select id="model"></select>
+  </div>
+
+  <label class="toggle">
+    <input type="checkbox" id="automatic" />
+    <span>Auto-name new chats</span>
+  </label>
+
+  <div class="actions">
+    <button type="button" class="primary" id="regenerate">Regenerate title</button>
+    <button type="button" id="undo" disabled>Undo</button>
+  </div>
+
+  <p id="status">Loading enabled providers from Orca…</p>
+  <p class="hint">Shortcut: ⌘⌃⇧R (macOS) or Super+Ctrl+Shift+R (Linux)</p>
+
   <script>
-    const dialog = document.querySelector('dialog')
-    const statusLine = document.querySelector('#status')
     const bridge = window.orca.plugin
-    let current,
-      version = 0,
-      timer
-    function closePrompt() {
-      current = null
-      clearTimeout(timer)
-      dialog.close()
+    const providerSelect = document.querySelector('#provider')
+    const modelSelect = document.querySelector('#model')
+    const automaticBox = document.querySelector('#automatic')
+    const regenerateBtn = document.querySelector('#regenerate')
+    const undoBtn = document.querySelector('#undo')
+    const refreshBtn = document.querySelector('#refresh')
+    const statusLine = document.querySelector('#status')
+
+    let state = null
+    let loadTicket = 0
+    let modelTicket = 0
+    let busyAction = false
+
+    function setStatus(text) {
+      statusLine.textContent = text
     }
-    const same = document.querySelector('#same')
-    const acceptButton = document.querySelector('#accept')
-    same.onchange = () => {
-      acceptButton.disabled = !same.checked
+
+    function option(value, label) {
+      const el = document.createElement('option')
+      el.value = value
+      el.textContent = label
+      return el
     }
-    function answer(accept) {
-      if (!current) return
-      const id = current.id
-      ++version
-      closePrompt()
-      statusLine.textContent = accept
-        ? 'Checking the selected chat…'
-        : 'Cancelled. No messages sent.'
-      bridge
-        .request('confirmation.answer', {
-          id,
-          accept,
-          sameAccount: same.checked,
-        })
-        .then((ok) => {
-          if (!ok)
-            statusLine.textContent =
-              'Request expired. Run Regenerate title again.'
-        })
-        .catch(
-          () =>
-            (statusLine.textContent =
-              'Could not confirm. Check Orca notifications.'),
+
+    function renderProviders() {
+      providerSelect.replaceChildren()
+      const current = state.settings.provider
+      const enabled = state.providers || []
+
+      providerSelect.append(option('auto', 'Auto (enabled Orca provider)'))
+      for (const p of enabled) {
+        providerSelect.append(
+          option(p.id, p.default ? p.name + ' (Orca default)' : p.name),
         )
+      }
+      if (
+        current !== 'auto' &&
+        current !== 'off' &&
+        !enabled.some((p) => p.id === current)
+      ) {
+        providerSelect.append(option(current, current + ' (not enabled in Orca)'))
+      }
+      providerSelect.append(option('off', 'Off'))
+      providerSelect.value = current
     }
-    async function refresh() {
-      const ticket = ++version
+
+    async function renderModels() {
+      const ticket = ++modelTicket
+      const selectedModel = state.settings.model || ''
+      const targetProvider = state.activeProvider
+
+      modelSelect.replaceChildren()
+      if (!targetProvider || state.settings.provider === 'off') {
+        modelSelect.append(option('', 'Disabled'))
+        modelSelect.disabled = true
+        return
+      }
+
+      modelSelect.append(option('', 'Default (fast model)'))
+      if (selectedModel) modelSelect.append(option(selectedModel, selectedModel))
+      modelSelect.value = selectedModel
+      modelSelect.disabled = true
+
       try {
-        const prompt = await bridge.request('confirmation.get', {})
-        if (ticket !== version) return
-        if (!prompt || Date.now() >= prompt.expires) {
-          closePrompt()
-          statusLine.textContent =
-            'Run “Regenerate title” in the command palette to review a title change here.'
-          return
+        const res = await bridge.request('models.list', {
+          provider: targetProvider,
+        })
+        if (ticket !== modelTicket) return
+        const models = Array.isArray(res?.models) ? res.models : []
+        modelSelect.replaceChildren()
+        modelSelect.append(option('', 'Default (fast model)'))
+        for (const m of models) {
+          const text =
+            m.label && m.label !== m.id
+              ? m.label + ' (' + m.id + ')'
+              : m.id
+          modelSelect.append(
+            option(m.id, m.isDefault ? text + ' · default' : text),
+          )
         }
-        if (current?.id === prompt.id) return
-        closePrompt()
-        current = prompt
-        document.querySelector('#chat').textContent = prompt.title
-        document.querySelector('#account').textContent = prompt.account
-        same.checked = false
-        document.querySelector('#verify').hidden = !prompt.verifyAccount
-        acceptButton.disabled = !!prompt.verifyAccount
-        dialog.showModal()
-        timer = setTimeout(() => answer(false), prompt.expires - Date.now())
+        if (selectedModel && !models.some((m) => m.id === selectedModel)) {
+          modelSelect.append(option(selectedModel, selectedModel))
+        }
+        modelSelect.value = selectedModel
+        modelSelect.disabled = false
+        if (!models.length && res?.error) {
+          setStatus('Using default model (' + res.error + ')')
+        }
       } catch {
-        if (ticket === version) {
-          closePrompt()
-          statusLine.textContent = 'Unable to load confirmation. Try again.'
-        }
+        if (ticket !== modelTicket) return
+        modelSelect.disabled = false
       }
     }
-    document.querySelector('#cancel').onclick = () => answer(false)
-    document.querySelector('#accept').onclick = () => answer(true)
-    dialog.oncancel = (e) => {
-      e.preventDefault()
-      answer(false)
+
+    function syncControls() {
+      automaticBox.checked = Boolean(state.settings.automatic)
+      regenerateBtn.disabled = busyAction || state.settings.provider === 'off'
+      undoBtn.disabled = busyAction || !state.canUndo
     }
-    window.addEventListener('pagehide', () => answer(false))
-    bridge.on('confirmation.changed', refresh)
-    refresh()
+
+    async function load(statusText) {
+      const ticket = ++loadTicket
+      setStatus(statusText || 'Loading enabled providers from Orca…')
+      try {
+        const next = await bridge.request('config.get', {})
+        if (ticket !== loadTicket) return
+        state = next
+        renderProviders()
+        syncControls()
+        if (!state.providers?.length) {
+          setStatus('Enable Codex, Claude, or Grok in Orca Settings → Agents.')
+        } else {
+          setStatus(
+            state.settings.provider === 'off'
+              ? 'Thread Titles is off.'
+              : 'Ready.',
+          )
+        }
+        await renderModels()
+      } catch {
+        if (ticket === loadTicket)
+          setStatus('Could not load settings from Orca.')
+      }
+    }
+
+    async function save(patch) {
+      try {
+        const next = await bridge.request('config.set', patch)
+        state = next
+        renderProviders()
+        syncControls()
+        setStatus('Saved.')
+        if ('provider' in patch) await renderModels()
+      } catch {
+        setStatus('Could not save settings.')
+      }
+    }
+
+    providerSelect.onchange = () => save({ provider: providerSelect.value })
+    modelSelect.onchange = () => save({ model: modelSelect.value })
+    automaticBox.onchange = () => save({ automatic: automaticBox.checked })
+    refreshBtn.onclick = () => load('Refreshing from Orca…')
+
+    async function runAction(name, pendingText) {
+      if (busyAction) return
+      busyAction = true
+      syncControls()
+      setStatus(pendingText)
+      try {
+        const res = await bridge.request(name, {})
+        setStatus(res?.message || (res?.ok ? 'Done.' : 'No changes made.'))
+      } catch {
+        setStatus('Action failed. Check Orca notifications.')
+      } finally {
+        busyAction = false
+        try {
+          state = await bridge.request('config.get', {})
+        } catch {}
+        syncControls()
+      }
+    }
+
+    regenerateBtn.onclick = () =>
+      runAction('action.regenerate', 'Generating title…')
+    undoBtn.onclick = () => runAction('action.undo', 'Restoring previous title…')
+
+    bridge.on('state.changed', (payload) => {
+      if (state && typeof payload?.canUndo === 'boolean') {
+        state.canUndo = payload.canUndo
+        syncControls()
+      }
+    })
+
+    load()
   </script>
 </html>

@@ -8,36 +8,22 @@ import { readFileSync } from 'node:fs'
 
 export async function runGrok(
   { Agent, Cursor, SqliteLocalAgentStore },
-  { prompt, userId, teamId },
+  { prompt, model },
   cwd,
 ) {
   const login = await Cursor.auth.status()
-  if (
-    login.status !== 'logged-in' ||
-    !/^https:\/\/(api2\.cursor\.sh|api\.cursor\.com)\/?$/.test(login.backendUrl)
-  )
-    throw Error('Expected official SDK login')
-  const user = await Cursor.me({ teamId })
-  if (
-    !Number.isSafeInteger(userId) ||
-    userId <= 0 ||
-    user.userId !== userId ||
-    !Number.isSafeInteger(teamId) ||
-    teamId <= 0
-  )
-    throw Error('Account mismatch')
+  if (login.status !== 'logged-in') throw Error('Grok SDK is not signed in')
   const store = await SqliteLocalAgentStore.open({
     workspaceRef: cwd,
     stateRoot: join(cwd, 'session'),
   })
   try {
     const agent = await Agent.create({
-      teamId,
       mode: 'agent',
       tools: [],
       agents: {},
       mcpServers: {},
-      model: { id: 'composer-2.5' },
+      model: { id: model || 'composer-2.5' },
       local: {
         cwd,
         store: Object.assign(store, { persistRunEvents: false }),
@@ -63,11 +49,6 @@ export async function runGrok(
 async function main() {
   const base = join(homedir(), '.local', 'share', 'orca-thread-titles')
   const require = createRequire(join(base, 'entry.cjs'))
-  const pkg = JSON.parse(
-    readFileSync(join(base, 'node_modules/@cursor/sdk/package.json'), 'utf8'),
-  )
-  if (pkg.name !== '@cursor/sdk' || pkg.version !== '1.7.0')
-    throw Error('SDK version')
   const sdk = require('@cursor/sdk')
   const sqlite = require('@cursor/sdk/sqlite')
   const input = JSON.parse(readFileSync(0, 'utf8'))
