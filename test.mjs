@@ -289,7 +289,16 @@ if(a[0]==='agent'&&a[1]==='models'){
  process.exit(0)
 }
 const row=read('row')
-if(a[1]==='read')fs.writeFileSync(__dirname+'/did-read','1')
+if(a[1]==='read'){
+ const li=a.indexOf('--limit')
+ if(li!==-1){
+  const n=Number(a[li+1])
+  if(!Number.isInteger(n)||n<1||n>100){
+   console.log(JSON.stringify({ok:false,error:{code:'invalid_argument',message:'--limit can be at most 100.'}}));process.exit(1)
+  }
+ }
+ fs.writeFileSync(__dirname+'/did-read','1')
+}
 if(a[0]==='worktree'||a.at(-3)!=='--environment'||a.at(-2)!=='local'||a[3]!=='orca_session_id:abc')process.exit(1)
 const result={show:{...row,places:[row]},read:{...row,source:'chat',entries:read('entries')},rename:{applied:true,name:a[5]}}[a[1]]
 if(a[1]==='rename')fs.writeFileSync(__dirname+'/rename',JSON.stringify(a))
@@ -608,6 +617,22 @@ test('macOS launcher follows the running app and keeps private errors out of not
         }),
       },
       /local runtime/,
+    ],
+    [
+      {
+        stdout: JSON.stringify({
+          error: { code: 'invalid_argument', message: 'private' },
+        }),
+      },
+      /invalid request arguments/,
+    ],
+    [
+      {
+        stdout: JSON.stringify({
+          error: { code: 'incompatible_runtime', message: 'private' },
+        }),
+      },
+      /command unsupported/,
     ],
   ]) {
     const message = diagnostic('agent show', {
