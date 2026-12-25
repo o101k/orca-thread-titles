@@ -117,6 +117,7 @@ export function selected(workspace) {
       profile,
       id,
       tab: tab.id,
+      focusedAt: tab.lastFocusedAt,
       alias: tab.customLabel,
       source: record.source,
       name: record.name,

@@ -17,12 +17,24 @@
     { "kind": "settings:own" }
   ],
   "contributes": {
+    "panels": [
+      {
+        "id": "titles",
+        "title": "Thread Titles",
+        "icon": "edit",
+        "entry": "panel.html"
+      }
+    ],
     "commands": [
       { "id": "regenerate", "title": "Regenerate title", "when": "workspace" },
       { "id": "undo", "title": "Undo thread title", "when": "workspace" }
     ],
     "keybindings": [
-      { "command": "regenerate", "key": "Mod+Alt+Shift+T", "when": "workspace" }
+      {
+        "command": "regenerate",
+        "key": "Cmd+Ctrl+Shift+R",
+        "when": "workspace"
+      }
     ],
     "events": [{ "on": "agent.status.changed" }],
     "settings": [

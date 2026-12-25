@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { snapshot, environment, cli, selected } from './orca.mjs'
 import { generate } from './codex.mjs'
 import { isDeepStrictEqual as equal } from 'node:util'
@@ -22,9 +23,11 @@ export async function settings(orca) {
   return { provider, model, guidance, automatic: automatic === true }
 }
 
-let disposed = false
+let disposed = false,
+  cancelPending
 export function deactivate() {
   disposed = true
+  cancelPending?.()
 }
 export default function activate(orca) {
   disposed = false
@@ -32,6 +35,47 @@ export default function activate(orca) {
     last
   const notify = (body) =>
     orca.host.call('notifications.show', { title: 'Thread Titles', body })
+  let pending
+  orca.panels.handle('confirmation.get', () => {
+    if (!pending) return null
+    pending.seen = true
+    return pending.prompt
+  })
+  orca.panels.handle('confirmation.answer', (answer) => {
+    if (!pending || !pending.seen || answer?.id !== pending.prompt.id)
+      return false
+    pending.finish(answer.accept === true)
+    return true
+  })
+  function confirmTitle(target) {
+    return new Promise((resolve) => {
+      const expires = Date.now() + 45000
+      const prompt = {
+        id: randomUUID(),
+        title: target.title || 'Untitled chat',
+        expires,
+      }
+      const timer = setTimeout(() => finish(false), 45000)
+      const hint = setTimeout(() => {
+        if (!pending?.seen)
+          void notify(
+            'Open Thread Titles in the right sidebar to confirm within 45 seconds.',
+          ).catch(() => finish(false))
+      }, 500)
+      function finish(accept) {
+        if (pending?.prompt !== prompt) return
+        pending = undefined
+        cancelPending = undefined
+        clearTimeout(timer)
+        clearTimeout(hint)
+        resolve(accept && Date.now() < expires && !disposed)
+        orca.panels.post('confirmation.changed', {})
+      }
+      pending = { prompt, finish, seen: false }
+      cancelPending = () => finish(false)
+      orca.panels.post('confirmation.changed', {})
+    })
+  }
   async function run(action, event) {
     const auto = action === 'auto',
       undo = action === 'undo'
@@ -65,7 +109,23 @@ export default function activate(orca) {
         )
           return
       }
+      let approved
+      if (action === 'regenerate') {
+        const target = await snapshot(orca, false)
+        if (!(await confirmTitle(target))) return
+        if (
+          !equal(target, await snapshot(orca, false)) ||
+          !equal(config, await settings(orca)) ||
+          disposed
+        )
+          throw Error('Chat, focus or settings changed. Retry.')
+        approved = target
+      }
       const before = await snapshot(orca, !undo)
+      if (approved) {
+        const { messages, initial, ...actual } = before
+        if (!equal(approved, actual)) throw Error('Chat changed. Retry.')
+      }
       if (
         auto &&
         (!before.initial ||

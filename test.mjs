@@ -108,6 +108,7 @@ test('worker entry, SQLite selection and CLI protocols', async (t) => {
     `#!/usr/bin/env node
 const fs=require('fs'),read=n=>JSON.parse(fs.readFileSync(__dirname+'/'+n)),a=process.argv.slice(2)
 const row=read('row')
+if(a[1]==='read')fs.writeFileSync(__dirname+'/did-read','1')
 if(a[0]!=='worktree'&&a[3]!=='orca_session_id:abc')process.exit(1)
 const result={show:a[0]==='worktree'?{worktree:{id:'w',identity:{key:'k'}}}:{...row,places:[row]},read:{...row,source:'chat',entries:read('entries')},rename:{applied:true,name:a[5]}}[a[1]]
 if(a[1]==='rename')fs.writeFileSync(__dirname+'/rename',JSON.stringify(a))
@@ -134,13 +135,37 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
     events = {},
     notes = [],
     config = { automatic: true, model: 'test-model' }
+  const manifest = JSON.parse(
+    readFileSync(new URL('./orca-plugin.json', import.meta.url)),
+  )
+  const shortcut = manifest.contributes.keybindings.find(
+    (k) => k.key === 'Cmd+Ctrl+Shift+R',
+  )
+  assert.equal(shortcut.command, 'regenerate')
+  let focused = true
+  const handlers = {}
+  let decide = () => true,
+    prompts = 0
   activate({
+    panels: {
+      handle: (name, f) => (handlers[name] = f),
+      post: () => {
+        const prompt = handlers['confirmation.get']()
+        if (!prompt) return
+        prompts++
+        const answer = handlers['confirmation.answer']
+        assert.equal(answer({ id: 'obsolete', accept: true }), false)
+        assert.equal(answer({ id: prompt.id, accept: decide() }), true)
+        assert.equal(answer({ id: prompt.id, accept: true }), false)
+      },
+    },
     commands: { register: (id, f) => (commands[id] = f) },
     events: { on: (id, f) => (events[id] = f) },
     host: {
       call: async (m, p) => {
         if (m === 'notifications.show') return notes.push(p.body)
-        if (m === 'workspace.readContext') return { workspaceId: 'identity:k' }
+        if (m === 'workspace.readContext')
+          return focused ? { workspaceId: 'identity:k' } : null
         if (m === 'settings.get') return { settings: config }
         throw Error(m)
       },
@@ -168,6 +193,29 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   await commands.regenerate()
   assert.match(notes.pop(), /local/)
   update({})
+  decide = () => {
+    focused = false
+    return true
+  }
+  await commands[shortcut.command]()
+  assert.match(notes.pop(), /workspace/)
+  assert.equal(existsSync(join(root, 'did-read')), false)
+  focused = true
+  prompts = 0
+  decide = () => false
+  await Promise.all([commands.regenerate(), commands.regenerate()])
+  assert.equal(prompts, 1)
+  assert.equal(existsSync(join(root, 'did-read')), false)
+  assert.equal(existsSync(join(root, '4')), false)
+  decide = () => {
+    save('row', { ...row, title: 'Changed' })
+    return true
+  }
+  await commands.regenerate()
+  assert.match(notes.pop(), /changed/)
+  assert.equal(existsSync(join(root, 'did-read')), false)
+  save('row', row)
+  decide = () => true
   for (const mode of ['auth', 'unsafe']) {
     write('mode', mode)
     await commands.regenerate()
@@ -214,7 +262,9 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   await commands.regenerate()
   assert.match(notes.pop(), /No recent/)
   save('entries', [{ kind: 'message', role: 'user', text: 'Fix retry delay' }])
+  const priorPrompts = prompts
   await auto()
+  assert.equal(prompts, priorPrompts)
   assert.equal(read('rename')[5], 'Fix retry delay')
   await generate([], { model: '' }, process.env)
   assert.equal(read('5').params.model, 'gpt-6-luna')
