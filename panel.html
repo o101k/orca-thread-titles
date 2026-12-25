@@ -29,6 +29,9 @@
     dialog::backdrop {
       background: #0004;
     }
+    #account {
+      overflow-wrap: anywhere;
+    }
     strong {
       display: block;
       overflow-wrap: anywhere;
@@ -52,6 +55,13 @@
       border-radius: 7px;
       cursor: pointer;
     }
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+    footer {
+      margin-top: 12px;
+    }
     button:hover {
       filter: brightness(1.1);
     }
@@ -73,9 +83,13 @@
     <h2 id="question">Regenerate title?</h2>
     <strong id="chat" dir="auto"></strong>
     <p id="details">
-      Send recent messages to the current Codex account and replace this chat’s
+      Send recent messages to <b id="account"></b> and replace this chat’s
       title, including any custom name.
     </p>
+    <label hidden id="verify"
+      ><input type="checkbox" id="same" /> I verified this chat uses the same
+      account and organization.</label
+    >
     <footer>
       <button autofocus id="cancel">Cancel</button
       ><button id="accept">Regenerate</button>
@@ -93,6 +107,11 @@
       clearTimeout(timer)
       dialog.close()
     }
+    const same = document.querySelector('#same')
+    const acceptButton = document.querySelector('#accept')
+    same.onchange = () => {
+      acceptButton.disabled = !same.checked
+    }
     function answer(accept) {
       if (!current) return
       const id = current.id
@@ -102,7 +121,11 @@
         ? 'Checking the selected chat…'
         : 'Cancelled. No messages sent.'
       bridge
-        .request('confirmation.answer', { id, accept })
+        .request('confirmation.answer', {
+          id,
+          accept,
+          sameAccount: same.checked,
+        })
         .then((ok) => {
           if (!ok)
             statusLine.textContent =
@@ -129,6 +152,10 @@
         closePrompt()
         current = prompt
         document.querySelector('#chat').textContent = prompt.title
+        document.querySelector('#account').textContent = prompt.account
+        same.checked = false
+        document.querySelector('#verify').hidden = !prompt.verifyAccount
+        acceptButton.disabled = !!prompt.verifyAccount
         dialog.showModal()
         timer = setTimeout(() => answer(false), prompt.expires - Date.now())
       } catch {
