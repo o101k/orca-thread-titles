@@ -1,0 +1,88 @@
+name: Release
+on:
+  push:
+    branches:
+      - master
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    name: Create GitHub release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test test.mjs
+      - name: Resolve release version
+        id: version
+        run: |
+          node --input-type=module - <<'EOF'
+          import { execFileSync } from 'node:child_process'
+          import { appendFileSync, readFileSync } from 'node:fs'
+
+          const headTags = execFileSync('git', ['tag', '--points-at', 'HEAD', '--list', 'v*'], {
+            encoding: 'utf8',
+          })
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+
+          const out = process.env.GITHUB_OUTPUT
+          if (headTags.length > 0) {
+            console.log(`Commit already tagged (${headTags.join(', ')}); skipping release.`)
+            appendFileSync(out, 'skip=true\n')
+            process.exit(0)
+          }
+
+          const parseSemver = (str) => {
+            const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(str.trim())
+            return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+          }
+          const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2]
+
+          const tags = execFileSync('git', ['tag', '--list', 'v*'], { encoding: 'utf8' })
+            .split('\n')
+            .map((tag) => ({ tag: tag.trim(), ver: parseSemver(tag) }))
+            .filter((entry) => entry.ver !== null)
+            .sort((a, b) => cmp(a.ver, b.ver))
+
+          const latest = tags.at(-1) ?? null
+          const manifest = JSON.parse(readFileSync('orca-plugin.json', 'utf8'))
+          const manifestVer = parseSemver(String(manifest.version ?? ''))
+          if (!manifestVer) {
+            throw new Error(`Invalid version in orca-plugin.json: ${manifest.version}`)
+          }
+
+          let nextVer
+          if (!latest || cmp(manifestVer, latest.ver) > 0) {
+            nextVer = manifestVer
+          } else {
+            nextVer = [latest.ver[0], latest.ver[1], latest.ver[2] + 1]
+          }
+
+          const tag = `v${nextVer.join('.')}`
+          console.log(`Resolved next release tag: ${tag} (previous: ${latest?.tag ?? 'none'})`)
+          appendFileSync(out, 'skip=false\n')
+          appendFileSync(out, `tag=${tag}\n`)
+          appendFileSync(out, `prev_tag=${latest?.tag ?? ''}\n`)
+          EOF
+      - name: Create GitHub release
+        if: steps.version.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          PREV_TAG: ${{ steps.version.outputs.prev_tag }}
+        run: |
+          args=(release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --generate-notes --latest)
+          if [ -n "$PREV_TAG" ]; then
+            args+=(--notes-start-tag "$PREV_TAG")
+          fi
+          gh "${args[@]}"

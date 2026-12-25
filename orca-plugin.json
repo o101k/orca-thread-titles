@@ -4,7 +4,7 @@
   "id": "thread-titles",
   "name": "Thread Titles",
   "description": "Regenerate Orca chat titles using your enabled Orca provider and model.",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "license": "MIT",
   "author": { "name": "o101k" },
   "engines": { "orca": ">=1.4.248" },
