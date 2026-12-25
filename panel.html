@@ -49,23 +49,15 @@
       cursor: not-allowed;
     }
     select:focus-visible,
-    button:focus-visible,
-    input:focus-visible {
+    button:focus-visible {
       outline: 2px solid var(--orca-primary);
       outline-offset: 2px;
-    }
-    .toggle {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin: 12px 0 14px;
-      cursor: pointer;
-      user-select: none;
     }
     .actions {
       display: flex;
       gap: 8px;
       flex-wrap: wrap;
+      margin-top: 14px;
     }
     button {
       font: inherit;
@@ -119,11 +111,6 @@
     <select id="model"></select>
   </div>
 
-  <label class="toggle">
-    <input type="checkbox" id="automatic" />
-    <span>Auto-name new chats</span>
-  </label>
-
   <div class="actions">
     <button type="button" class="primary" id="regenerate">Regenerate title</button>
     <button type="button" id="undo" disabled>Undo</button>
@@ -136,7 +123,6 @@
     const bridge = window.orca.plugin
     const providerSelect = document.querySelector('#provider')
     const modelSelect = document.querySelector('#model')
-    const automaticBox = document.querySelector('#automatic')
     const regenerateBtn = document.querySelector('#regenerate')
     const undoBtn = document.querySelector('#undo')
     const refreshBtn = document.querySelector('#refresh')
@@ -192,9 +178,7 @@
         return
       }
 
-      modelSelect.append(option('', 'Default (fast model)'))
-      if (selectedModel) modelSelect.append(option(selectedModel, selectedModel))
-      modelSelect.value = selectedModel
+      modelSelect.append(option('', 'Loading models…'))
       modelSelect.disabled = true
 
       try {
@@ -204,7 +188,7 @@
         if (ticket !== modelTicket) return
         const models = Array.isArray(res?.models) ? res.models : []
         modelSelect.replaceChildren()
-        modelSelect.append(option('', 'Default (fast model)'))
+        modelSelect.append(option('', 'Default'))
         for (const m of models) {
           const text =
             m.label && m.label !== m.id
@@ -220,16 +204,19 @@
         modelSelect.value = selectedModel
         modelSelect.disabled = false
         if (!models.length && res?.error) {
-          setStatus('Using default model (' + res.error + ')')
+          setStatus('Could not list models from Orca (' + res.error + '). Using default.')
         }
       } catch {
         if (ticket !== modelTicket) return
+        modelSelect.replaceChildren()
+        modelSelect.append(option('', 'Default'))
+        if (selectedModel) modelSelect.append(option(selectedModel, selectedModel))
+        modelSelect.value = selectedModel
         modelSelect.disabled = false
       }
     }
 
     function syncControls() {
-      automaticBox.checked = Boolean(state.settings.automatic)
       regenerateBtn.disabled = busyAction || state.settings.provider === 'off'
       undoBtn.disabled = busyAction || !state.canUndo
     }
@@ -274,7 +261,6 @@
 
     providerSelect.onchange = () => save({ provider: providerSelect.value })
     modelSelect.onchange = () => save({ model: modelSelect.value })
-    automaticBox.onchange = () => save({ automatic: automaticBox.checked })
     refreshBtn.onclick = () => load('Refreshing from Orca…')
 
     async function runAction(name, pendingText) {
