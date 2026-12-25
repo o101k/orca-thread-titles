@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <title>Thread Titles</title>
+  <style>
+    body {
+      font: 13px/1.5 system-ui;
+      color: var(--orca-foreground);
+      background: var(--orca-background);
+      padding: 10px;
+    }
+    h2 {
+      font-size: 15px;
+      margin: 0;
+    }
+    p {
+      color: var(--orca-muted-foreground);
+      margin: 8px 0 16px;
+    }
+    dialog {
+      width: min(340px, calc(100% - 54px));
+      border: 1px solid var(--orca-border);
+      border-radius: 12px;
+      background: var(--orca-popover);
+      color: var(--orca-popover-foreground);
+      box-shadow: 0 8px 32px #0003;
+      padding: 16px;
+    }
+    dialog::backdrop {
+      background: #0004;
+    }
+    strong {
+      display: block;
+      overflow-wrap: anywhere;
+      max-height: 5em;
+      overflow: auto;
+      margin-top: 8px;
+    }
+    footer {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    button {
+      font: inherit;
+      font-weight: 500;
+      background: var(--orca-secondary);
+      color: var(--orca-secondary-foreground);
+      padding: 5px 12px;
+      border: 1px solid var(--orca-border);
+      border-radius: 7px;
+      cursor: pointer;
+    }
+    button:hover {
+      filter: brightness(1.1);
+    }
+    button:focus-visible {
+      outline: 2px solid var(--orca-primary);
+      outline-offset: 2px;
+    }
+    #accept {
+      background: var(--orca-primary);
+      color: var(--orca-primary-foreground);
+    }
+  </style>
+  <h2>Thread Titles</h2>
+  <p id="status">
+    Run “Regenerate title” from the command palette to review a title change
+    here.
+  </p>
+  <dialog aria-labelledby="question" aria-describedby="chat details">
+    <h2 id="question">Regenerate title?</h2>
+    <strong id="chat" dir="auto"></strong>
+    <p id="details">
+      Send recent messages to the current Codex account and replace this chat’s
+      title, including any custom name.
+    </p>
+    <footer>
+      <button autofocus id="cancel">Cancel</button
+      ><button id="accept">Regenerate</button>
+    </footer>
+  </dialog>
+  <script>
+    const dialog = document.querySelector('dialog')
+    const statusLine = document.querySelector('#status')
+    const bridge = window.orca.plugin
+    let current,
+      version = 0,
+      timer
+    function closePrompt() {
+      current = null
+      clearTimeout(timer)
+      dialog.close()
+    }
+    function answer(accept) {
+      if (!current) return
+      const id = current.id
+      ++version
+      closePrompt()
+      statusLine.textContent = accept
+        ? 'Checking the selected chat…'
+        : 'Cancelled. No messages sent.'
+      bridge
+        .request('confirmation.answer', { id, accept })
+        .then((ok) => {
+          if (!ok)
+            statusLine.textContent =
+              'Request expired. Run Regenerate title again.'
+        })
+        .catch(
+          () =>
+            (statusLine.textContent =
+              'Could not confirm. Check Orca notifications.'),
+        )
+    }
+    async function refresh() {
+      const ticket = ++version
+      try {
+        const prompt = await bridge.request('confirmation.get', {})
+        if (ticket !== version) return
+        if (!prompt || Date.now() >= prompt.expires) {
+          closePrompt()
+          statusLine.textContent =
+            'Run “Regenerate title” in the command palette to review a title change here.'
+          return
+        }
+        if (current?.id === prompt.id) return
+        closePrompt()
+        current = prompt
+        document.querySelector('#chat').textContent = prompt.title
+        dialog.showModal()
+        timer = setTimeout(() => answer(false), prompt.expires - Date.now())
+      } catch {
+        if (ticket === version) {
+          closePrompt()
+          statusLine.textContent = 'Unable to load confirmation. Try again.'
+        }
+      }
+    }
+    document.querySelector('#cancel').onclick = () => answer(false)
+    document.querySelector('#accept').onclick = () => answer(true)
+    dialog.oncancel = (e) => {
+      e.preventDefault()
+      answer(false)
+    }
+    window.addEventListener('pagehide', () => answer(false))
+    bridge.on('confirmation.changed', refresh)
+    refresh()
+  </script>
+</html>
