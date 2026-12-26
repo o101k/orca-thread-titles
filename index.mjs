@@ -1,12 +1,18 @@
 import {
   SUPPORTED_PROVIDERS,
   snapshot,
+  focusedChat,
   cli,
   selected,
   installedProviders,
   providerModels,
 } from './orca.mjs'
-import { listHistory, recordRename } from './history.mjs'
+import {
+  canRestore,
+  listHistory,
+  recordRename,
+  restoreTitle,
+} from './history.mjs'
 import { nameChat, resolveProvider } from './providers.mjs'
 import { isDeepStrictEqual as equal } from 'node:util'
 
@@ -62,7 +68,10 @@ export default function activate(orca) {
     }
   }
 
-  orca.panels.handle('history.list', () => listHistory())
+  orca.panels.handle('history.list', async (input) => {
+    const chat = await focusedChat(orca).catch(() => null)
+    return listHistory(chat, input)
+  })
   orca.panels.handle('config.get', () => panelState())
 
   orca.panels.handle('config.set', async (patch) => {
@@ -97,15 +106,16 @@ export default function activate(orca) {
     return providerModels(provider)
   })
 
-  async function run(action) {
+  async function run(action, input) {
+    const generate = action === 'regenerate'
     const undo = action === 'undo'
     if (busy) return { ok: false, message: 'Already updating title.' }
     busy = true
     try {
       const config = await settings(orca)
-      if (!undo && config.provider === 'off')
+      if (generate && config.provider === 'off')
         throw Error('Thread Titles is off. Choose a provider in Thread Titles.')
-      const before = await snapshot(orca, !undo)
+      const before = await snapshot(orca, generate)
       if (
         undo &&
         (!last ||
@@ -119,7 +129,7 @@ export default function activate(orca) {
       )
         throw Error('No unchanged title to undo in this chat.')
       const current = async () => {
-        const now = await snapshot(orca, !undo)
+        const now = await snapshot(orca, generate)
         if (
           (await orca.host.call('workspace.readContext'))?.workspaceId !==
             before.contextId ||
@@ -132,7 +142,11 @@ export default function activate(orca) {
       }
       let title
       if (undo) title = last.previous
-      else {
+      else if (action === 'restore') {
+        const selection = restoreTitle(before, input)
+        if ('confirmTitle' in selection) return selection
+        title = selection.title
+      } else {
         const { providers } =
           config.provider === 'auto'
             ? await installedProviders()
@@ -149,7 +163,7 @@ export default function activate(orca) {
         title = generated.title
       }
       await current()
-      if (title === before.title || title === 'New thread') {
+      if (title === before.title || (generate && title === 'New thread')) {
         const message = 'Title already matches.'
         await notify(message)
         return { ok: true, message }
@@ -165,7 +179,7 @@ export default function activate(orca) {
       if (!result.applied || result.name !== title)
         throw Error('Check the title in Orca. Rename was not confirmed.')
       last =
-        !undo && before.title && !before.title.startsWith('-')
+        !undo && canRestore(before.title)
           ? {
               provider: before.provider,
               id: before.id,
@@ -184,7 +198,7 @@ export default function activate(orca) {
       }
       const message = undo
         ? 'Previous title restored.'
-        : 'Chat renamed to “' +
+        : (generate ? 'Chat renamed to “' : 'Restored “') +
           title +
           '”.' +
           (last ? ' Run Undo thread title to restore.' : '')
@@ -206,6 +220,7 @@ export default function activate(orca) {
 
   orca.panels.handle('action.regenerate', () => run('regenerate'))
   orca.panels.handle('action.undo', () => run('undo'))
+  orca.panels.handle('action.restore', (input) => run('restore', input))
 
   for (const id of ['regenerate', 'undo'])
     orca.commands.register(id, async () => {

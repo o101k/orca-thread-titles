@@ -2,13 +2,15 @@
 
 Regenerate short titles for your local Orca chats using the **provider and model already enabled in Orca**.
 
-With any local chat focused, run **Regenerate title** from the command palette, press **⌘⌃⇧R** (macOS) / **Super+Ctrl+Shift+R** (Linux), or click **Regenerate title** in the **Thread Titles** right-sidebar panel. **Undo thread title** restores the previous title for the last rename.
+With any local chat focused, run **Regenerate title** from the command palette, press **⌘⌃⇧R** (macOS) / **Super+Ctrl+Shift+R** (Linux), or click **Regenerate title** in the **Thread Titles** right-sidebar panel. **Undo thread title** restores the previous title for the last rename or restore in this session.
 
 ## Rename history
 
-Open **Thread Titles → Rename history** in the sidebar to see the previous title, new title, and local time for each change, newest first. The plugin keeps the latest 50 successful renames and undos across workspaces in the active Orca profile. It starts recording when you install this version. Manual edits outside the plugin do not appear.
+Open **Thread Titles → Rename history** with a local chat focused. **This chat** lists each rename, undo, and restore, newest first. Choose **Restore** beside either title to use it again, even after restarting Orca or switching title generation off. Each restore adds a new entry, so you can still go back to the title it replaced. Use **Show older changes** to see more than 50 entries.
 
-History survives restarts in `thread-titles-history.db` in the local Orca profile directory. It contains titles, timestamps, and action types only. Undo still applies only to the last unchanged rename in the current plugin session.
+**All chats** shows changes across workspaces in the active profile. To restore a different chat's title, open that chat and click **Refresh**. Entries saved before the plugin tracked chat identity appear as **Unknown chat**. Choose **Use…** and confirm the destination and title to apply one to the focused chat.
+
+History stays in `thread-titles-history.db` in the local Orca profile directory. It stores titles, timestamps, actions, and a hashed chat identifier with no automatic expiry. Manual edits outside the plugin do not create entries. Previously discarded entries cannot be recovered.
 
 ## Setup
 
