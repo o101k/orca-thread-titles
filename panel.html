@@ -96,6 +96,19 @@
     section {
       margin-top: 20px;
     }
+    #scope {
+      width: auto;
+      font-size: 12px;
+      padding: 4px;
+    }
+    dialog {
+      width: min(320px, 92%);
+      color: inherit;
+      background: var(--orca-background);
+      border: 1px solid var(--orca-border);
+      border-radius: 8px;
+      overflow-wrap: anywhere;
+    }
     #history {
       list-style: none;
       padding: 0;
@@ -105,6 +118,16 @@
     #history li {
       border-top: 1px solid var(--orca-border);
       padding: 10px 0;
+    }
+    #history div {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 5px;
+    }
+    #history button {
+      flex-shrink: 0;
     }
     #history small,
     #history span {
@@ -117,7 +140,7 @@
   </style>
   <header>
     <h2>Thread Titles</h2>
-    <button type="button" class="ghost" id="refresh" title="Refresh enabled providers and models from Orca">
+    <button type="button" class="ghost" id="refresh" title="Refresh providers, models and rename history">
       Refresh
     </button>
   </header>
@@ -137,13 +160,29 @@
     <button type="button" id="undo" disabled>Undo</button>
   </div>
 
-  <p id="status">Loading enabled providers from Orca…</p>
+  <p id="status" role="status">Loading enabled providers from Orca…</p>
   <p class="hint">Shortcut: ⌘⌃⇧R (macOS) or Super+Ctrl+Shift+R (Linux)</p>
 
   <section aria-labelledby="history-heading">
-    <h2 id="history-heading">Rename history</h2>
+    <header>
+      <h2 id="history-heading">Rename history</h2>
+      <select id="scope" aria-label="Show rename history for">
+        <option value="chat">This chat</option>
+        <option value="all">All chats</option>
+      </select>
+    </header>
     <p id="history-status" class="hint">Loading history…</p>
     <ol id="history"></ol>
+    <button type="button" id="older" class="ghost" hidden>Show older changes</button>
+    <dialog id="legacy" aria-labelledby="legacy-heading">
+      <h2 id="legacy-heading">Use title in this chat?</h2>
+      <p>This older entry has no record of which chat it came from.</p>
+      <p id="preview"></p>
+      <form method="dialog" class="actions">
+        <button value="cancel" autofocus>Cancel</button>
+        <button value="apply" class="primary">Use title</button>
+      </form>
+    </dialog>
   </section>
 
   <script>
@@ -160,37 +199,99 @@
     let modelTicket = 0
     let busyAction = false
 
+    const scope = document.querySelector('#scope')
+    const older = document.querySelector('#older')
+    const list = document.querySelector('#history')
+    const dialog = document.querySelector('#legacy')
     let historyTicket = 0
-    async function loadHistory() {
+    let historyKey
+    let cursor
+
+    function titleRow(entry, field, key) {
+      const row = document.createElement('div')
+      const previous = field === 'previous'
+      const label = document.createElement(previous ? 'span' : 'strong')
+      label.textContent = (previous ? '' : '→ ') + (entry[field] || 'Untitled')
+      row.append(label)
+      if (entry.restorable.includes(field)) {
+        const button = document.createElement('button')
+        button.className = 'ghost'
+        button.textContent = entry.legacy ? 'Use…' : 'Restore'
+        button.setAttribute('aria-label', button.textContent + ' “' + entry[field] + '”')
+        button.disabled = busyAction
+        button.onclick = () => restore({ key, id: entry.id, field }, entry[field])
+        row.append(button)
+      }
+      return row
+    }
+
+    async function restore(input, title) {
+      const res = await runAction('action.restore', 'Checking title…', input)
+      if (res?.confirmTitle === undefined) return
+      document.querySelector('#preview').textContent =
+        'Rename “' + (res.confirmTitle || 'Untitled') + '” to “' + title + '”?'
+      dialog.returnValue = ''
+      dialog.onclose = () => {
+        if (dialog.returnValue !== 'apply') return setStatus('No changes made.')
+        runAction('action.restore', 'Restoring title…', {
+          ...input,
+          confirmTitle: res.confirmTitle,
+        })
+      }
+      dialog.showModal()
+    }
+
+    async function loadHistory(mode = 'refresh') {
+      const append = mode === 'older'
+      if (mode === 'check' && older.disabled) return
       const ticket = ++historyTicket
-      const list = document.querySelector('#history')
       const status = document.querySelector('#history-status')
+      const all = scope.value === 'all'
+      older.disabled = true
       try {
-        const entries = await bridge.request('history.list', {})
+        const page = await bridge.request('history.list', { all, cursor: append ? cursor : null })
         if (ticket !== historyTicket) return
-        list.replaceChildren()
-        status.hidden = entries.length > 0
-        status.textContent = 'No title changes in this profile yet.'
-        for (const entry of entries) {
+        older.disabled = false
+        if (mode === 'check' && historyKey === page.key) return
+        if (append && historyKey !== page.key) return loadHistory()
+        if (!append) list.replaceChildren()
+        historyKey = page.key
+        cursor = page.cursor
+        older.hidden = !cursor
+        for (const entry of page.entries) {
           const item = document.createElement('li')
           const meta = document.createElement('small')
-          meta.textContent =
-            (entry.action === 'undo' ? 'Undo' : 'Rename') +
-            ' · ' + new Date(entry.changedAt).toLocaleString()
-          const previous = document.createElement('span')
-          previous.textContent = entry.previous || 'Untitled'
-          const title = document.createElement('strong')
-          title.textContent = '→ ' + entry.title
-          item.append(meta, previous, title)
+          const action = { undo: 'Undo', restore: 'Restore', regenerate: 'Rename' }[entry.action]
+          const source = entry.legacy ? 'Unknown chat' : entry.currentChat ? 'This chat' : 'Other chat'
+          meta.textContent = action + ' · ' + new Date(entry.changedAt).toLocaleString() +
+            (all ? ' · ' + source : '')
+          item.append(meta, titleRow(entry, 'previous', page.key), titleRow(entry, 'title', page.key))
           list.append(item)
         }
+        status.hidden = !all && !!list.childElementCount
+        status.textContent = !historyKey
+          ? 'Focus a local chat and refresh to restore titles.'
+          : !list.childElementCount
+            ? all
+              ? 'No title changes in this profile yet.'
+              : 'No changes recorded for this chat. Check All chats for older entries.'
+            : 'To restore a title from another chat, open that chat and refresh.'
       } catch {
         if (ticket !== historyTicket) return
         list.replaceChildren()
+        older.hidden = true
+        older.disabled = false
+        historyKey = undefined
         status.hidden = false
         status.textContent = 'Could not load rename history.'
       }
     }
+
+    scope.onchange = () => loadHistory()
+    older.onclick = () => loadHistory('older')
+    // Switching chat tabs within one workspace need not fire workspace.changed.
+    document.documentElement.onpointerenter = () => loadHistory('check')
+    window.orca.on?.('workspace.changed', () => loadHistory('check'))
 
     function setStatus(text) {
       statusLine.textContent = text
@@ -276,8 +377,9 @@
     }
 
     function syncControls() {
-      regenerateBtn.disabled = busyAction || state.settings.provider === 'off'
-      undoBtn.disabled = busyAction || !state.canUndo
+      regenerateBtn.disabled = busyAction || !state || state.settings.provider === 'off'
+      undoBtn.disabled = busyAction || !state?.canUndo
+      for (const button of list.querySelectorAll('button')) button.disabled = busyAction
     }
 
     async function load(statusText) {
@@ -295,7 +397,7 @@
         } else {
           setStatus(
             state.settings.provider === 'off'
-              ? 'Thread Titles is off.'
+              ? 'Title generation is off.'
               : 'Ready.',
           )
         }
@@ -323,21 +425,22 @@
     modelSelect.onchange = () => save({ model: modelSelect.value })
     refreshBtn.onclick = () => load('Refreshing from Orca…')
 
-    async function runAction(name, pendingText) {
+    async function runAction(name, pendingText, input = {}) {
       if (busyAction) return
       busyAction = true
       syncControls()
       setStatus(pendingText)
       try {
-        const res = await bridge.request(name, {})
+        const res = await bridge.request(name, input)
+        if (res?.confirmTitle !== undefined) {
+          setStatus('Confirm the title change.')
+          return res
+        }
         setStatus(res?.message || (res?.ok ? 'Done.' : 'No changes made.'))
       } catch {
         setStatus('Action failed. Check Orca notifications.')
       } finally {
         busyAction = false
-        try {
-          state = await bridge.request('config.get', {})
-        } catch {}
         syncControls()
       }
     }

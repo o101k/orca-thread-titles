@@ -22,7 +22,7 @@ import {
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
-import { recordRename } from './history.mjs'
+import { listHistory, recordRename, restoreTitle } from './history.mjs'
 import activate, { settings } from './index.mjs'
 import { parseTitle, parseTitleResponse, generate } from './codex.mjs'
 import {
@@ -167,6 +167,100 @@ test('settings migrates legacy same-agent and ignores removed keys', async () =>
   })
 })
 
+test('history migrates old rows and pages through all changes by chat and profile', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'orca-history-'))
+  const old = process.env.ORCA_USER_DATA_PATH
+  process.env.ORCA_USER_DATA_PATH = root
+  t.after(() => {
+    if (old === undefined) delete process.env.ORCA_USER_DATA_PATH
+    else process.env.ORCA_USER_DATA_PATH = old
+    rmSync(root, { force: true, recursive: true })
+  })
+  const activateProfile = (activeProfileId) => {
+    mkdirSync(join(root, 'profiles', activeProfileId), { recursive: true })
+    writeFileSync(
+      join(root, 'orca-profile-index.json'),
+      JSON.stringify({ activeProfileId }),
+    )
+  }
+  const chat = {
+    profile: 'one',
+    workspace: 'w',
+    provider: 'codex',
+    id: 'abc',
+    title: 'Old',
+  }
+  activateProfile(chat.profile)
+  const db = new DatabaseSync(
+    join(root, 'profiles', chat.profile, 'thread-titles-history.db'),
+  )
+  db.exec(`CREATE TABLE renames (
+    id INTEGER PRIMARY KEY, changedAt INTEGER, action TEXT, previous TEXT, title TEXT
+  );
+  INSERT INTO renames VALUES (1, 123, 'regenerate', 'Old', 'First')`)
+  db.close()
+  assert.deepEqual(listHistory(chat).entries, [])
+  const {
+    key,
+    entries: [legacy],
+  } = listHistory(chat, { all: true })
+  assert.equal(legacy.legacy, true)
+  const reuse = { key, id: legacy.id, field: 'title' }
+  assert.deepEqual(restoreTitle(chat, reuse), { confirmTitle: 'Old' })
+  assert.throws(
+    () => restoreTitle(chat, { ...reuse, confirmTitle: 'Changed' }),
+    /changed/,
+  )
+  assert.deepEqual(restoreTitle(chat, { ...reuse, confirmTitle: 'Old' }), {
+    title: 'First',
+  })
+
+  for (let i = 0; i < 51; i++) recordRename(chat, 'regenerate', String(i))
+  const first = listHistory(chat)
+  assert.equal(first.entries.length, 50)
+  assert.equal(first.entries[0].title, '50')
+  assert.equal(first.entries.at(-1).title, '1')
+  recordRename(chat, 'regenerate', 'Newer')
+  const older = listHistory(chat, { cursor: first.cursor })
+  assert.equal(older.cursor, null)
+  assert.deepEqual(
+    older.entries.map((e) => e.title),
+    ['0'],
+  )
+  const input = { key, id: older.entries[0].id, field: 'title' }
+  assert.equal(restoreTitle(chat, input).title, '0')
+  for (const field of ['id', 'workspace', 'provider', 'profile']) {
+    const other = { ...chat, [field]: 'other' }
+    activateProfile(other.profile)
+    const page = listHistory(other)
+    assert.deepEqual(page.entries, [])
+    assert.throws(() => restoreTitle(other, input), /Chat changed/)
+    assert.throws(
+      () => restoreTitle(other, { ...input, key: page.key }),
+      /No matching/,
+    )
+  }
+  activateProfile(chat.profile)
+  const other = { ...chat, id: 'elsewhere', title: '--help' }
+  recordRename(other, 'regenerate', 'Other')
+  assert.deepEqual(listHistory(other).entries[0].restorable, ['title'])
+  const all = listHistory(chat, { all: true })
+  assert.deepEqual(all.entries[0].restorable, [])
+  assert.throws(
+    () =>
+      restoreTitle(other, {
+        key: listHistory(other).key,
+        id: all.entries[0].id,
+        field: 'previous',
+      }),
+    /cannot be restored/,
+  )
+  assert.equal(
+    listHistory(null, { all: true }).entries.every((e) => !e.restorable.length),
+    true,
+  )
+})
+
 test('worker entry, real Orca models, managed account env, and providers', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'orca-test-'))
   const old = process.env.PATH
@@ -290,6 +384,8 @@ if(a[0]==='agent'&&a[1]==='models'){
  process.exit(0)
 }
 const row=read('row')
+if(a[1]==='show'&&fs.existsSync(__dirname+'/change-title'))
+ fs.writeFileSync(__dirname+'/row',JSON.stringify({...row,title:'Edited meanwhile'}))
 if(a[1]==='read'){
  const li=a.indexOf('--limit')
  if(li!==-1){
@@ -386,7 +482,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
 
   let focused = true
   const handlers = {}
-  activate({
+  const host = {
     panels: {
       handle: (name, f) => (handlers[name] = f),
       post: () => {},
@@ -417,7 +513,8 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
         throw Error(m)
       },
     },
-  })
+  }
+  activate(host)
 
   // Panel config.get / config.set / models.list
   const initialPanel = await handlers['config.get']()
@@ -476,7 +573,7 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.equal(existsSync(join(root, 'rename')), false)
   save('row', row)
 
-  assert.deepEqual(await handlers['history.list'](), [])
+  assert.deepEqual((await handlers['history.list']()).entries, [])
 
   // Successful Codex rename (overlapping call ignored cleanly)
   write('mode', 'ok')
@@ -520,26 +617,71 @@ require('readline').createInterface({input:process.stdin}).on('line',line=>{
   assert.equal(read('rename')[5], 'Old')
   const history = await handlers['history.list']()
   assert.deepEqual(
-    history.map(({ changedAt, ...entry }) => {
-      assert.ok(Number.isInteger(changedAt))
-      return entry
-    }),
+    history.entries.map(
+      ({ changedAt, action, previous, title, restorable }) => {
+        assert.ok(Number.isInteger(changedAt))
+        assert.deepEqual(restorable, ['previous', 'title'])
+        return { action, previous, title }
+      },
+    ),
     [
       { action: 'undo', previous: 'Fix retry delay', title: 'Old' },
       { action: 'regenerate', previous: 'Old', title: 'Fix retry delay' },
     ],
   )
-  mkdirSync(join(root, 'profiles', 'other'))
-  save('orca-profile-index.json', { activeProfileId: 'other' })
-  assert.deepEqual(await handlers['history.list'](), [])
-  for (let i = 0; i < 51; i++)
-    recordRename({ profile: 'other', title: 'Old' }, 'regenerate', String(i))
-  const other = await handlers['history.list']()
-  assert.equal(other.length, 50)
-  assert.equal(other[0].title, '50')
-  assert.equal(other.at(-1).title, '1')
-  save('orca-profile-index.json', { activeProfileId: 'local-default' })
+  // Re-activate with no Undo state, no provider and no conversation reads.
+  activate(host)
+  config.provider = 'off'
+  rmSync(join(root, 'did-read'))
+  rmSync(join(root, 'rename'))
+  update({ conversationName: 'Manual' })
+  save('row', { ...row, title: 'Manual' })
+  const restore = handlers['action.restore']
+  const selection = {
+    key: history.key,
+    id: history.entries[1].id,
+    field: 'previous',
+  }
+  for (const bad of [
+    { key: 'stale' },
+    { id: 999 },
+    { field: 'action' },
+    { id: '1' },
+  ])
+    assert.equal((await restore({ ...selection, ...bad })).ok, false)
+  assert.equal(existsSync(join(root, 'rename')), false)
   assert.deepEqual(await handlers['history.list'](), history)
+
+  write('change-title', '1')
+  assert.match((await restore(selection)).message, /changed/)
+  assert.equal(existsSync(join(root, 'rename')), false)
+  assert.deepEqual(await handlers['history.list'](), history)
+  rmSync(join(root, 'change-title'))
+  save('row', { ...row, title: 'Manual' })
+
+  const restored = await restore({ ...selection, title: 'Ignored' })
+  assert.equal(restored.ok, true, restored.message)
+  assert.equal(read('rename')[5], 'Old')
+  const after = await handlers['history.list']()
+  assert.equal(after.entries[0].action, 'restore')
+  assert.equal(after.entries[0].previous, 'Manual')
+  assert.equal(after.entries[0].title, 'Old')
+  assert.deepEqual(after.entries.slice(1), history.entries)
+
+  save('row', row)
+  update({ conversationName: 'Old' })
+  rmSync(join(root, 'rename'))
+  assert.match((await restore(selection)).message, /already matches/)
+  assert.equal(existsSync(join(root, 'rename')), false)
+  assert.deepEqual(await handlers['history.list'](), after)
+  await commands.undo()
+  assert.equal(read('rename')[5], 'Manual')
+  save('row', { ...row, title: 'Manual' })
+  update({ conversationName: 'Manual' })
+  assert.equal((await restore({ ...selection, field: 'title' })).ok, true)
+  assert.equal(read('rename')[5], 'Fix retry delay')
+  assert.equal(existsSync(join(root, 'did-read')), false)
+  config.provider = 'codex'
   update({})
   save('row', row)
 

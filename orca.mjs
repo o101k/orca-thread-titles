@@ -412,12 +412,16 @@ export function selected(workspace) {
     )
   }
 }
-export async function snapshot(orca, withMessages = true, expected) {
+export async function focusedChat(orca) {
   const context = await orca.host.call('workspace.readContext')
   if (!context?.workspaceId || process.platform === 'win32')
     throw Error('Select a local macOS or Linux workspace.')
   const workspace = await workspaceKey(orca, context.workspaceId)
-  const target = selected(workspace)
+  return { ...selected(workspace), contextId: context.workspaceId }
+}
+
+export async function snapshot(orca, withMessages = true, expected) {
+  const target = await focusedChat(orca)
   if (expected && target.provider !== expected)
     throw Error('Chat provider changed. Retry.')
   const address = 'orca_session_id:' + target.id
@@ -439,7 +443,6 @@ export async function snapshot(orca, withMessages = true, expected) {
   const state = {
     ...target,
     address,
-    contextId: context.workspaceId,
     paneKey: row.paneKey,
     title: row.title,
   }
